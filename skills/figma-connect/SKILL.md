@@ -53,6 +53,20 @@ Si hay varios archivos abiertos, fija el destino con
 - **"Pausado desde el plugin figma-steroids"**: el usuario pulsó Pausa en Figma. **No
   reintentes** ni busques otra vía: dile que la ejecución está en pausa y espera a que te
   pida seguir (tendrá que pulsar Reanudar en el plugin).
+- **"«Proponer en una copia» está encendido en el plugin…"**: el usuario pidió que nada cambie en
+  sus pantallas sin aprobarlo. Trabaja como siempre, con los mismos IDs: el plugin lleva los cambios a
+  una copia. Lo que ese mensaje frena (borrar una pantalla que ya existía, por ejemplo) **no lo
+  intentes por otra vía**: díselo al usuario. Al terminar, recuérdale que pulse **Aplicar** o
+  **Descartar** en el plugin. Con el interruptor encendido, `figma-cli delete` puede mostrar
+  "fetch failed" en lugar de este mensaje.
+- **"El usuario encendió… «Varias propuestas para comparar»"**: quiere 2 o 3 diseños distintos para
+  elegir. Antes de cada uno, di cuál es con `figma-cli eval "figma.propuesta(1, 'la idea en una frase')"`
+  y trabaja con los IDs de siempre: todo va a esa propuesta hasta que pases a la 2. Cada una parte
+  del original. Que se distingan en composición, jerarquía o forma de uso, no solo en el color. Con
+  `figma.propuesta(2)` vuelves a una ya hecha para retocarla. Al terminar, resume las ideas y pide al
+  usuario que elija en el plugin. Mientras no digas la propuesta, otros comandos fallan (a veces solo
+  con "fetch failed"): no es un problema de conexión; `figma-cli eval "figma.propuesta()"` dice
+  cuántas quiere y en cuál estás.
 - **Dos plugins abiertos** (FigCli y figma-steroids, o el mismo en dos archivos): el daemon
   atiende solo al último que se conectó. Pide al usuario que deje abierto solo uno.
 

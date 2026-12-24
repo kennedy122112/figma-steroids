@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versión-0.25.0-blue?style=for-the-badge" alt="Versión 0.25.0">
+  <img src="https://img.shields.io/badge/versión-0.26.0-blue?style=for-the-badge" alt="Versión 0.26.0">
   <img src="https://img.shields.io/badge/funciona_con-Claude_Code_·_Codex_·_OpenCode_·_Antigravity-D97757?style=for-the-badge" alt="Funciona con Claude Code, Codex, OpenCode y Antigravity">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/kennedy122112/figma-steroids?style=for-the-badge&color=green" alt="Licencia MIT"></a>
 </p>
@@ -45,6 +45,9 @@ Está construido sobre [figma-cli](https://github.com/silships/figma-cli), de Si
 
 **Sin MCP:** no pasa por la nube, no necesitas token de Figma y tu diseño no sale de tu equipo.
 El plugin te muestra en vivo lo que hace la IA y tiene un botón para **pausarla**.
+
+**Opcional:** en el plugin, **Pedir a la IA** usa un modelo con tu propia clave (Claude, OpenAI u
+OpenRouter), sin pasar por el chat. En ese caso, lo que selecciones se envía a ese proveedor y pagas su uso.
 
 ### Qué puedes pedirle
 

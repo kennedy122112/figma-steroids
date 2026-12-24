@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.25.0-blue?style=for-the-badge" alt="Version 0.25.0">
+  <img src="https://img.shields.io/badge/version-0.26.0-blue?style=for-the-badge" alt="Version 0.26.0">
   <img src="https://img.shields.io/badge/works_with-Claude_Code_·_Codex_·_OpenCode_·_Antigravity-D97757?style=for-the-badge" alt="Works with Claude Code, Codex, OpenCode and Antigravity">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/kennedy122112/figma-steroids?style=for-the-badge&color=green" alt="MIT license"></a>
 </p>
@@ -45,6 +45,9 @@ Built on [figma-cli](https://github.com/silships/figma-cli) by Sil Bormüller.
 
 **No MCP:** nothing goes through the cloud, you don't need a Figma token and your design never
 leaves your machine. The plugin shows you live what the AI is doing and has a button to **pause** it.
+
+**Optional:** in the plugin, **Pedir a la IA** (Ask the AI) runs a model with your own key (Claude, OpenAI
+or OpenRouter), without the chat. In that case, what you select is sent to that provider and you pay for its use.
 
 ### What you can ask
 

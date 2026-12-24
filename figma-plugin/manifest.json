@@ -11,6 +11,6 @@
   "documentAccess": "dynamic-page",
   "networkAccess": {
     "allowedDomains": ["*"],
-    "reasoning": "Se conecta solo al daemon local de figma-cli (ws://127.0.0.1:3456-3460). Figma no acepta direcciones 127.0.0.1 en devAllowedDomains, así que se usa el mismo valor que el plugin FigCli original."
+    "reasoning": "Se conecta al daemon local de figma-cli (ws://127.0.0.1:3456-3460) y, solo si el usuario pone su propia clave en Pedir a la IA, al proveedor que elija (api.anthropic.com, api.openai.com u openrouter.ai). Figma no acepta direcciones 127.0.0.1 en devAllowedDomains, así que se usa el mismo valor que el plugin FigCli original."
   }
 }

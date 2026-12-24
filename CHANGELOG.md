@@ -7,6 +7,31 @@ Cambios de cada versión de figma-steroids. Formato basado en
 Casi todas las correcciones salen de pruebas reales contra Figma Desktop con Claude Code y
 OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 
+## [0.26.0] - 2026-12-24
+
+### Añadido
+- **Pedir cambios a una IA desde el propio plugin** (opcional). Con tu clave de Claude, OpenAI u
+  OpenRouter eliges el modelo, escribes el pedido y ves su costo aproximado. El modelo solo puede usar
+  una lista cerrada de acciones de diseño, nunca código libre. La clave se borra al cerrar el plugin,
+  salvo que marques «Recordar en este equipo». Trae ideas para empezar con un clic y, si la
+  revisión encuentra algo, un botón para pedir que lo corrija.
+- **Interruptor «Proponer en una copia»** (encendido de fábrica): los cambios se hacen al lado y tú
+  decides si se aplican al original, que conserva sus IDs y enlaces de prototipo. Apagado, se cambia
+  el elemento directamente. En ambos casos se deshace con un solo Ctrl+Z.
+- **Interruptor «Duelo de modelos»**: el mismo pedido a dos o tres modelos, cada uno en su copia, con
+  su costo, su tiempo y los avisos de nuestra revisión automática.
+- **Interruptor «Tu chat propone en una copia»** (apagado de fábrica), en la ventana pequeña del plugin.
+  Sirve para Claude Code, Codex o el chat que uses, sin configurarlo: lo que cambia en una pantalla que
+  ya existía va a una copia al lado, y tú eliges **Aplicar**, **Ver** o **Descartar**. Al aplicar, la
+  pantalla sigue siendo la misma, con sus comentarios y enlaces de prototipo, y se deshace con Ctrl+Z.
+  Las pantallas que ya existían no se pueden borrar desde el chat mientras esté encendido. Los
+  componentes, variables y estilos son de todo el archivo y se cambian directamente.
+- **Interruptor «Varias propuestas para comparar»** (apagado de fábrica): tu chat hace 2 o 3 diseños
+  distintos de lo que pidas, cada uno en su copia, y los comparas en el plugin con su miniatura, su
+  idea y la revisión. Al elegir uno, los demás se quitan y el interruptor se apaga solo. Para no gastar
+  de más ni poner lento Figma: 3 pantallas a la vez como máximo, y una sola propuesta si la pantalla
+  pasa de 1.000 capas. También sirve para pantallas nuevas.
+
 ## [0.25.0] - 2026-12-24
 
 ### Añadido
@@ -400,6 +425,7 @@ OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 - Primera versión: 5 skills, 3 agentes, plugin de Claude Code, plantillas, guía de
   contribución y validador.
 
+[0.26.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.22.1...v0.23.0
