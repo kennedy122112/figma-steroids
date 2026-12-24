@@ -396,3 +396,16 @@ test('cada fuente se pide una sola vez, aunque haya muchos textos', async () => 
   assert.ok(perRun.some((l) => l.length), 'se cargan fuentes');
   for (const list of perRun) assert.equal(new Set(list).size, list.length, 'fuentes repetidas: ' + list.join(', '));
 });
+
+test('al terminar revisa las copias; --no-review se la salta y un fallo de la revisión no estropea nada', async () => {
+  const r = await hifi({ all: true });
+  assert.equal(r.review.screens, 2);
+  assert.ok(r.review.findings.some((f) => f.type === 'pieza de wireframe' && f.component === 'WF/Imagen'));
+  assert.equal((await hifi({ all: true, checks: false })).review, null);
+  const run = makeRunner(fx.figma);
+  setRunner(async (code) => { if (code.includes('const CONTROL =')) throw new Error('corte del plugin'); return run(code); });
+  const failed = await hifi({ all: true });
+  assert.equal(failed.review.error, 'corte del plugin');
+  assert.equal(failed.screens.length, 2);
+  assert.deepEqual(failed.failedScreens, []);
+});

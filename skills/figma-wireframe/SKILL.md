@@ -74,7 +74,18 @@ de texto; si no, primero `figma-design-system`):
    - **`--create-missing`:** crea en el marco «Componentes nuevos», con las variables del archivo,
      una `Tab Bar` con una variante por pestaña activa e iconos de Lucide según el nombre (Inicio →
      casa, Perfil → persona), `Avatar` e `Image`. Una vez por archivo: después se reutilizan.
-3. **Revisar:** captura las copias (`figma-cli verify "<id>" --save …`). El informe de cada pantalla
+3. **La revisión automática.** Al terminar, el script revisa las copias sin cambiarlas y deja el
+   resultado en `review` (y resumido en la salida de errores). `✗` es importante, `!` es menor:
+   contraste WCAG AA, tamaño de lo que se toca (44 px en móvil, 24 en escritorio), textos cortados o de
+   menos de 12 px, colores sueltos, textos sin estilo y piezas que siguen en wireframe. Cada aviso
+   trae el componente y, si el archivo la tiene, la variable o la variante que lo arregla (`fix`).
+   - **Enséñaselo al usuario y pregunta antes de corregir.** Un botón pequeño se arregla eligiendo la
+     talla y repitiendo: `--map '{"Botón principal": "Button[Type=Primary, Size=L]"}'`. Un contraste
+     que falla dentro de un componente se arregla en el componente, y cambia en todo el archivo.
+   - Aparte, o en pantallas que no son de `hifi.mjs`: `node scripts/review.mjs --id "<id>"` (o
+     `--all`). `--no-review` se la salta. No mide textos sobre fotos (`unmeasured`), ni el orden de
+     lectura o el daltonismo: para eso, `figma-a11y-review`.
+4. **Mirar:** captura las copias (`figma-cli verify "<id>" --save …`). El informe de cada pantalla
    dice qué piezas cambió (`swapped`), cuáles quedaron en wireframe (`kept`), los textos que no
    caben en el componente elegido (`textsDropped`: suele ser que toca otro componente con `--map`),
    los enlaces perdidos (`linksLost`, debe ser 0), las pantallas que fallaron y los errores. Lo que

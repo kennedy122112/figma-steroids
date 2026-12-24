@@ -20,7 +20,7 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
 
   const alias = (v) => ({ type: 'VARIABLE_ALIAS', id: v.id });
 
-  const METHODS = new Set(['resize', 'setBoundVariable', 'setTextStyleIdAsync', 'getRangeAllFontNames', 'getMainComponentAsync', 'createInstance', 'setReactionsAsync', 'clone', 'remove', 'appendChild', 'insertChild', 'findAll', 'findOne', 'findAllWithCriteria', 'loadAsync', 'getSharedPluginData', 'setSharedPluginData', 'setProperties', 'setRangeFontName']);
+  const METHODS = new Set(['resize', 'setBoundVariable', 'setTextStyleIdAsync', 'getRangeAllFontNames', 'getMainComponentAsync', 'createInstance', 'setReactionsAsync', 'clone', 'remove', 'appendChild', 'insertChild', 'findAll', 'findOne', 'findAllWithCriteria', 'loadAsync', 'getSharedPluginData', 'setSharedPluginData', 'setProperties', 'setRangeFontName', 'getStyledTextSegments']);
 
   // Copia "plana" de un nodo, para clonarlo o instanciarlo.
   function toSpec(n) {
@@ -136,6 +136,7 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
       n.textDecoration = n.textDecoration || 'NONE';
       n.characters = n.characters ?? n.name;
       n.getRangeAllFontNames = () => [n.fontName];
+      n.getStyledTextSegments = () => n.segments.map((x) => ({ ...x }));
       n.setRangeFontName = (from, to, font) => { n.fontName = { ...font }; };
       n.setTextStyleIdAsync = async (id) => {
         const s = styles.find((x) => x.id === id);

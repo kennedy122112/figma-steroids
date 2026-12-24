@@ -7,6 +7,14 @@ Cambios de cada versión de figma-steroids. Formato basado en
 Casi todas las correcciones salen de pruebas reales contra Figma Desktop con Claude Code y
 OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 
+## [0.24.0] - 2026-12-24
+
+### Añadido
+- **Revisión automática al pasar a alta fidelidad** (`review.mjs`, solo lectura): contraste, tamaño de
+  lo que se toca, textos cortados o pequeños y lo que quedó fuera del design system. Agrupa los
+  avisos iguales y propone la variable o la variante del propio archivo que lo arregla. También se
+  puede ejecutar aparte, y `hifi.mjs --no-review` se la salta.
+
 ## [0.23.0] - 2026-12-24
 
 ### Corregido
@@ -384,6 +392,7 @@ OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 - Primera versión: 5 skills, 3 agentes, plugin de Claude Code, plantillas, guía de
   contribución y validador.
 
+[0.24.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kennedy122112/figma-steroids/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.21.0...v0.22.0

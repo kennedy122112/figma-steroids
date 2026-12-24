@@ -19,6 +19,9 @@
 //   node hifi.mjs --all --create-missing      crea con las variables del archivo las piezas que falten
 //        en el design system: barra de pestañas (con iconos), avatar e imagen
 //
+// Al terminar revisa las copias (review.mjs): contraste, tamaño de lo que se toca, textos cortados y lo
+// que quedó fuera del sistema. Solo avisa, no corrige. --no-review se la salta.
+//
 // Las pantallas originales no se tocan. Repetirlo rehace las copias; una copia con cambios hechos a
 // mano se guarda como "… · anterior" (guard.mjs). Cada pantalla es una llamada a Figma (el plugin
 // corta a los 25 s) y se reintenta si falla.
@@ -27,6 +30,7 @@ import { pathToFileURL } from 'node:url';
 import { figmaRun, withRetry } from './lib.mjs';
 import { GUARD_HELPERS, TEMP_SUFFIX, cleanupCode, runId } from './guard.mjs';
 import { iconFor, iconSvg } from './icons.mjs';
+import { review, reportText } from './review.mjs';
 
 export const SUFFIX = ' · Alta fidelidad';
 
@@ -551,7 +555,7 @@ figma.commitUndo();
 JSON.stringify({ relinked })`;
 }
 
-export async function hifi({ ids = [], all = false, map = {}, dryRun = false, createMissing = false, log = () => {}, retry = {} } = {}) {
+export async function hifi({ ids = [], all = false, map = {}, dryRun = false, createMissing = false, checks = true, log = () => {}, retry = {} } = {}) {
   if (!all && !ids.length) throw new Error('Indica las pantallas con --id "<id>" o usa --all para todas las de la página.');
   const run = (code) => withRetry(() => figmaRun(code), { ...retry, log });
   let plan = await run(planCode({ map, ids, all }));
@@ -598,7 +602,13 @@ export async function hifi({ ids = [], all = false, map = {}, dryRun = false, cr
   // Lo que quedó a medias. La copia anterior, si la había, sigue en su sitio.
   if (failed.length) await figmaRun(cleanupCode(failed.map((n) => n + SUFFIX))).catch(() => {});
   const { relinked } = done.length ? await run(relinkCode(idMap)) : { relinked: 0 };
-  return { ...summary, screens: done, failedScreens: failed, backups, prototypeLinks: relinked, linksLost: done.reduce((n, s) => n + s.linksLost, 0) };
+  // La conversión ya está hecha: si la revisión falla, se dice, pero no la echa a perder.
+  let reviewed = null;
+  if (checks && done.length) {
+    log('… revisión');
+    reviewed = await review({ ids: Object.values(idMap), retry, log }).catch((e) => ({ error: String(e.message).split('\n')[0] }));
+  }
+  return { ...summary, screens: done, failedScreens: failed, backups, prototypeLinks: relinked, linksLost: done.reduce((n, s) => n + s.linksLost, 0), review: reviewed };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
@@ -607,9 +617,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const mapArg = all('--map')[0];
   try {
     const map = mapArg ? JSON.parse(existsSync(mapArg) ? readFileSync(mapArg, 'utf8') : mapArg) : {};
-    const r = await hifi({ ids: all('--id'), all: args.includes('--all'), map, dryRun: args.includes('--dry-run'), createMissing: args.includes('--create-missing'), log: (m) => console.error(m) });
+    const r = await hifi({ ids: all('--id'), all: args.includes('--all'), map, dryRun: args.includes('--dry-run'), createMissing: args.includes('--create-missing'), checks: !args.includes('--no-review'), log: (m) => console.error(m) });
     console.log(JSON.stringify(r, null, 2));
     if (r.canCreate.length) console.error(`Tu design system no tiene: ${r.canCreate.join(', ')}. Con --create-missing se crean con tus variables.`);
+    if (r.review) console.error(r.review.error ? `No se pudo hacer la revisión: ${r.review.error}` : reportText(r.review));
     if (!r.dryRun && (r.failedScreens.length || r.linksLost)) {
       console.error(`Atención: ${r.failedScreens.length ? 'no se pudieron convertir ' + r.failedScreens.join(', ') + '. ' : ''}${r.linksLost ? r.linksLost + ' enlaces del prototipo se perdieron.' : ''}`);
       process.exitCode = 1;
