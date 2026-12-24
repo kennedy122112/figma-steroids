@@ -3,7 +3,15 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFigma, makeRunner, rgb, solid } from './helpers/figma-mock.mjs';
 import { setRunner } from '../skills/figma-wireframe/scripts/lib.mjs';
-import { hifi, SUFFIX } from '../skills/figma-wireframe/scripts/hifi.mjs';
+import { hifi as convert, SUFFIX } from '../skills/figma-wireframe/scripts/hifi.mjs';
+
+// Sin esperas entre reintentos. Un fallo inesperado se ve en la prueba, no se queda en el informe.
+const hifi = async (o, { mayFail = false } = {}) => {
+  const logs = [];
+  const r = await convert({ retry: { attempts: 1, wait: 0 }, log: (m) => logs.push(m), ...o });
+  if (!mayFail && r.failedScreens) assert.deepEqual(r.failedScreens, [], logs.join('\n'));
+  return r;
+};
 
 const INK = '#4b5563';
 const txt = (characters, size = 15, opacity = 1) => ({ type: 'TEXT', name: characters, characters, fontName: { family: 'Roboto', style: 'Regular' }, fontSize: size, fills: [solid(INK, opacity)] });
@@ -166,7 +174,7 @@ test('con una paleta por escala (neutral/0…900) elige los grises por su valor'
   const r = await hifi({ all: true, dryRun: true });
   assert.deepEqual(r.tokens, {
     background: 'color/neutral/0 (por valor)', card: 'color/neutral/0 (por valor)', muted: 'color/neutral/100 (por valor)',
-    foreground: 'color/neutral/900 (por valor)', mutedForeground: 'color/neutral/600 (por valor)', border: 'color/neutral/300 (por valor)',
+    foreground: 'color/neutral/900 (por valor)', mutedForeground: 'color/neutral/600 (por valor)', border: 'color/neutral/300 (por valor)', primary: 'color/primary/500',
   });
 });
 
@@ -177,4 +185,214 @@ test('los iconos hechos con símbolos no ocupan el hueco de un texto', async () 
   const r = await hifi({ ids: ['1:1'], map: { 'Barra superior': 'Card' } });
   assert.equal(r.screens[0].swapped['Barra superior'], 1);
   assert.equal(copyOf('1 · Inicio').children[0].children[0].characters, 'Asistencia');
+});
+
+// ---- Proteger el trabajo hecho a mano ----
+const copies = () => page().children.filter((c) => c.name.includes(SUFFIX)).map((c) => c.name).sort();
+
+test('una copia retocada a mano no se pierde al repetirlo: queda como "· anterior"', async () => {
+  await hifi({ all: true });
+  const mine = copyOf('1 · Inicio');
+  mine.children[1].characters = 'Hola, Ana María';
+  const r = await hifi({ all: true });
+  assert.deepEqual(r.backups, ['1 · Inicio' + SUFFIX + ' · anterior']);
+  const kept = page().children.find((c) => c.name === r.backups[0]);
+  assert.equal(kept.id, mine.id);
+  assert.equal(kept.children[1].characters, 'Hola, Ana María');
+  assert.equal(copyOf('1 · Inicio').children[1].characters, 'Hola, Ana', 'la nueva sale del wireframe');
+  assert.ok(kept.y >= 844 * 2 + 300, 'debajo de todo, sin tapar nada');
+  // La nueva está sin tocar: otra pasada no guarda más copias, y la anterior no se convierte.
+  const again = await hifi({ all: true });
+  assert.deepEqual(again.backups, []);
+  assert.deepEqual(copies(), ['1 · Inicio' + SUFFIX, '1 · Inicio' + SUFFIX + ' · anterior', '2 · Verificando' + SUFFIX]);
+});
+
+test('cambiar el valor de una variable del sistema no cuenta como retoque', async () => {
+  await hifi({ all: true });
+  for (const v of fx.vars) if (v.resolvedType === 'COLOR') v.valuesByMode.m = rgb('#abcdef');
+  assert.deepEqual((await hifi({ all: true })).backups, []);
+});
+
+test('un enlace añadido a mano también cuenta', async () => {
+  await hifi({ all: true });
+  await copyOf('1 · Inicio').children[1].setReactionsAsync([{ trigger: { type: 'ON_CLICK' }, actions: [{ type: 'NODE', destinationId: '2:1', navigation: 'NAVIGATE' }] }]);
+  assert.equal((await hifi({ all: true })).backups.length, 1);
+});
+
+test('si se corta a la mitad, la copia anterior sigue ahí y no quedan restos', async () => {
+  await hifi({ all: true });
+  const before = copyOf('1 · Inicio').id;
+  const real = fx.figma.commitUndo;
+  const run = makeRunner(fx.figma);
+  setRunner(async (code) => {
+    // Falla al terminar de dibujar la primera pantalla, antes de sustituir a la anterior.
+    if (!code.includes('const ID = "1:1"')) return run(code);
+    return run(code.replace('const placed = await fsSwap(copy', "throw new Error('timeout del plugin'); const placed = await fsSwap(copy"));
+  });
+  const r = await hifi({ all: true }, { mayFail: true });
+  assert.deepEqual(r.failedScreens, ['1 · Inicio']);
+  assert.equal(copyOf('1 · Inicio').id, before);
+  assert.deepEqual(copies(), ['1 · Inicio' + SUFFIX, '2 · Verificando' + SUFFIX]);
+  assert.equal(copyOf('1 · Inicio').children[3].reactions[0].actions[0].destinationId, copyOf('2 · Verificando').id, 'y enlazada a la nueva');
+  assert.equal(real, fx.figma.commitUndo);
+});
+
+test('rehacer solo una pantalla mantiene los enlaces con las demás copias', async () => {
+  await hifi({ all: true });
+  await hifi({ ids: ['2:1'] });
+  const [c1, c2] = [copyOf('1 · Inicio'), copyOf('2 · Verificando')];
+  assert.equal(c1.children[3].reactions[0].actions[0].destinationId, c2.id);
+  assert.equal(c2.children[0].reactions[0].actions[0].destinationId, c1.id);
+});
+
+// ---- Fidelidad ----
+const addTo = (id, spec) => fx.add(id, spec);
+const addKit = (spec) => fx.add(page().children[0].id, spec);
+const addComponent = (spec) => addTo(fx.figma.root.children[1].id, spec);
+
+test('cada chip toma la variante de su estado; un filtro queda neutro', async () => {
+  addKit(kitPiece('Chip', ['Estado']));
+  addComponent({ type: 'COMPONENT_SET', name: 'Badge', children: ['Success', 'Warning', 'Error', 'Neutral'].map((t) => variant(`Type=${t}`, 'Badge')) });
+  const words = { 'Aprobado': 'Success', 'Sin marcar': 'Warning', 'Sin errores': 'Success', 'Rechazado': 'Error', 'Inactivo': 'Error', 'Activo': 'Success', 'Tardanza': 'Warning', 'Esta semana': 'Neutral', 'Noviembre': 'Neutral' };
+  for (const w of Object.keys(words)) addTo('2:1', wf('Chip', [w]));
+  const r = await hifi({ all: true });
+  assert.match(r.mapping.Chip, /según el estado/);
+  const got = {};
+  for (const n of copyOf('2 · Verificando').children.slice(1)) got[n.children[0].characters] = (await main(n)).replace('Type=', '');
+  assert.deepEqual(got, words);
+});
+
+test('con --map a una variante concreta, el chip no cambia de estado', async () => {
+  addKit(kitPiece('Chip', ['Estado']));
+  addComponent({ type: 'COMPONENT_SET', name: 'Badge', children: ['Success', 'Error'].map((t) => variant(`Type=${t}`, 'Badge')) });
+  addTo('2:1', wf('Chip', ['Aprobado']));
+  await hifi({ all: true, map: { Chip: 'Badge[Type=Error]' } });
+  assert.equal(await main(copyOf('2 · Verificando').children[1]), 'Type=Error');
+});
+
+test('los textos van por la propiedad del componente, y el de ejemplo que sobra se oculta', async () => {
+  const card = fx.figma.root.children[1].children.find((c) => c.name === 'Card');
+  card.children[0].componentPropertyReferences = { characters: 'Title#1:0' };
+  addTo('2:1', wf('Tarjeta', ['Sede Central']));
+  const r = await hifi({ all: true });
+  const c = copyOf('2 · Verificando').children[1];
+  assert.equal(c.children[0].characters, 'Sede Central');
+  assert.equal(c.children[0].viaProperty, true);
+  assert.equal(c.children[1].visible, false, 'nada de "Card description"');
+  assert.equal(r.screens[1].placeholdersHidden, 1);
+});
+
+test('un texto que no cabe en el componente se avisa', async () => {
+  addTo('2:1', wf('Botón', ['Enviar', 'Ahora']));
+  const r = await hifi({ all: true });
+  assert.deepEqual(r.screens[1].textsDropped, ['Botón: Ahora']);
+});
+
+test('un campo sin hueco para la etiqueta la conserva encima', async () => {
+  addKit(kitPiece('Campo', ['Etiqueta', 'Escribe aquí']));
+  addComponent({ type: 'COMPONENT', name: 'Input', children: [{ type: 'TEXT', name: 'v', characters: 'Placeholder', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 14 }] });
+  addTo('2:1', wf('Campo', ['Motivo', 'Cita médica'], { layoutSizingHorizontal: 'FILL' }));
+  const r = await hifi({ all: true });
+  const f = copyOf('2 · Verificando').children[1];
+  assert.equal(f.layoutSizingHorizontal, 'FILL');
+  assert.equal(f.children[0].characters, 'Motivo');
+  assert.equal(await main(f.children[1]), 'Input');
+  assert.equal(f.children[1].children[0].characters, 'Cita médica');
+  assert.deepEqual(r.screens[1].textsDropped, []);
+});
+
+test('un enlace dentro de la pieza (el texto de una fila) no se pierde', async () => {
+  addKit(kitPiece('Fila', ['Título']));
+  addComponent({ type: 'COMPONENT', name: 'List Item', children: [{ type: 'FRAME', name: 'textos', children: [{ type: 'TEXT', name: 't', characters: 'Item', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 14 }] }] });
+  const link = [{ trigger: { type: 'ON_CLICK' }, actions: [{ type: 'NODE', destinationId: '1:1', navigation: 'NAVIGATE' }] }];
+  addTo('2:1', { ...wf('Fila', []), children: [{ type: 'FRAME', name: 'textos', reactions: link, children: [txt('3 de noviembre')] }] });
+  const r = await hifi({ all: true });
+  const row = copyOf('2 · Verificando').children[1];
+  assert.equal(await main(row), 'List Item');
+  assert.equal(row.children[0].reactions[0].actions[0].destinationId, copyOf('1 · Inicio').id);
+  assert.equal(r.linksLost, 0);
+});
+
+// ---- Piezas que faltan ----
+function withTabs() {
+  const tab = (t, reactions = []) => ({ type: 'FRAME', name: 'pestaña', reactions, children: [{ type: 'ELLIPSE', name: 'icono' }, txt(t, 11)] });
+  addKit({ ...kitPiece('Pestañas', []), children: [tab('Inicio'), tab('Verificando')] });
+  addKit(kitPiece('Avatar', []));
+  const link = [{ trigger: { type: 'ON_CLICK' }, actions: [{ type: 'NODE', destinationId: '1:1', navigation: 'NAVIGATE' }] }];
+  addTo('2:1', { ...wf('Pestañas', []), children: [tab('Inicio', link), tab('Verificando')] });
+  addTo('2:1', { ...wf('Avatar', []), width: 40, height: 40 });
+}
+
+test('sin --create-missing avisa de lo que falta y no crea componentes', async () => {
+  withTabs();
+  const r = await hifi({ all: true });
+  assert.deepEqual(r.canCreate.sort(), ['Avatar', 'Imagen', 'Pestañas']);
+  assert.deepEqual(r.created, []);
+  assert.deepEqual(r.screens[1].kept, { 'Pestañas': 1, Avatar: 1 });
+  assert.ok(!page().children.some((c) => c.name === 'Componentes nuevos'));
+});
+
+test('--create-missing crea pestañas con iconos, avatar e imagen, y los usa', async () => {
+  withTabs();
+  const r = await hifi({ all: true, createMissing: true });
+  assert.deepEqual(r.created, ['Avatar', 'Image', 'Tab Bar']);
+  assert.deepEqual(r.missing, ['Barra superior']);
+  const c2 = copyOf('2 · Verificando');
+  const bar = c2.children[1];
+  assert.equal(await main(bar), 'Active=Verificando', 'la pestaña de esta pantalla');
+  assert.match(bar.children[0].children[0].svg, /M15 21v-8/, 'el icono de Inicio es la casa de Lucide');
+  assert.equal(bar.children[0].reactions[0].actions[0].destinationId, copyOf('1 · Inicio').id, 'el enlace de la pestaña sigue');
+  assert.equal(r.linksLost, 0);
+  const avatar = c2.children[2];
+  assert.equal(await main(avatar), 'Avatar');
+  assert.deepEqual([avatar.width, avatar.height], [40, 40]);
+  assert.deepEqual(avatar.boundVariables.fills, [{ type: 'VARIABLE_ALIAS', id: 'V2' }], 'con las variables del archivo');
+  // Repetirlo los reutiliza.
+  const again = await hifi({ all: true, createMissing: true });
+  assert.deepEqual(again.created, []);
+  assert.deepEqual(again.backups, []);
+  assert.equal(page().children.filter((c) => c.name === 'Componentes nuevos').length, 1);
+});
+
+test('una pieza dejada a propósito con --map null no se crea', async () => {
+  withTabs();
+  const r = await hifi({ all: true, createMissing: true, map: { Avatar: null, Imagen: null } });
+  assert.deepEqual(r.created, ['Tab Bar']);
+});
+
+test('varias copias guardadas quedan en fila, no en escalera', async () => {
+  await hifi({ all: true });
+  copyOf('1 · Inicio').children[1].characters = 'x';
+  copyOf('2 · Verificando').children[0].children[0].characters = 'y';
+  const r = await hifi({ all: true });
+  const ys = r.backups.map((n) => page().children.find((c) => c.name === n).y);
+  assert.equal(ys.length, 2);
+  assert.equal(ys[0], ys[1]);
+});
+
+test('figma-cli ejecuta dos veces el mismo código: mismo resultado, y el aviso no se pierde', async () => {
+  withTabs();
+  const run = makeRunner(fx.figma);
+  setRunner(async (code) => { await run(code); return run(code); });
+  const first = await hifi({ all: true, createMissing: true });
+  assert.deepEqual(first.created, ['Avatar', 'Image', 'Tab Bar']);
+  assert.equal(page().children.find((c) => c.name === 'Componentes nuevos').children.length, 3, 'componentes sin duplicar');
+  copyOf('1 · Inicio').children[1].characters = 'Retocado';
+  const r = await hifi({ all: true });
+  assert.deepEqual(r.backups, ['1 · Inicio' + SUFFIX + ' · anterior']);
+  assert.deepEqual(copies(), ['1 · Inicio' + SUFFIX, '1 · Inicio' + SUFFIX + ' · anterior', '2 · Verificando' + SUFFIX]);
+  assert.equal(r.linksLost, 0);
+  assert.equal(copyOf('2 · Verificando').children[0].reactions[0].actions[0].destinationId, copyOf('1 · Inicio').id);
+});
+
+test('cada fuente se pide una sola vez, aunque haya muchos textos', async () => {
+  const asked = [];
+  const load = fx.figma.loadFontAsync;
+  fx.figma.loadFontAsync = async (f) => { asked.push(f.family + '/' + f.style); return load(f); };
+  const run = makeRunner(fx.figma);
+  const perRun = [];
+  setRunner(async (code) => { asked.length = 0; const r = await run(code); perRun.push([...asked]); return r; });
+  await hifi({ all: true });
+  assert.ok(perRun.some((l) => l.length), 'se cargan fuentes');
+  for (const list of perRun) assert.equal(new Set(list).size, list.length, 'fuentes repetidas: ' + list.join(', '));
 });

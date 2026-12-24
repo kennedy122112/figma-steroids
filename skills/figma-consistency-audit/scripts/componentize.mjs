@@ -56,6 +56,9 @@ function figmaEval(code) {
 }
 
 const HELPERS = `
+// Cada fuente se pide una sola vez: con Figma detrás de otra ventana, pedirla texto por texto se congela.
+const FONTS = new Map();
+const loadFont = (f) => { const k = f.family + '/' + f.style; if (!FONTS.has(k)) FONTS.set(k, figma.loadFontAsync(f)); return FONTS.get(k); };
 const hex = (c) => '#' + [c.r, c.g, c.b].map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
 const solid = (paints) => (Array.isArray(paints) ? paints.find((p) => p.type === 'SOLID' && p.visible !== false) : null);
 const structure = (n) => n.type + ('children' in n ? '(' + n.children.map(structure).join(',') + ')' : '');
@@ -178,7 +181,7 @@ for (const it of ITEMS) {
   const from = texts(orig), to = texts(inst);
   for (let i = 0; i < Math.min(from.length, to.length); i++) {
     if (to[i].characters === from[i].characters) continue;
-    await figma.loadFontAsync(to[i].fontName);
+    await loadFont(to[i].fontName);
     to[i].characters = from[i].characters;
   }
   inst.name = orig.name;

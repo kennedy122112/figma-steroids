@@ -47,6 +47,24 @@ export async function figmaRun(code) {
   }
 }
 
+// Reintenta una llamada a Figma: el plugin a veces corta la conexión o tarda más de la cuenta.
+// Solo para llamadas idempotentes (repetir una pantalla a medio hacer la empieza de nuevo).
+export async function withRetry(fn, { attempts = 3, wait = 3000, log = () => {} } = {}) {
+  let last;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      if (i < attempts) {
+        log(`  intento ${i} falló (${String(e.message).split('\n')[0].slice(0, 120)}); se repite`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }
+  throw last;
+}
+
 // Paleta del aspecto Wire Box en gris (la misma que wireframe.mjs).
 export const PALETTE = { ink: '#4b5563', paper: '#ffffff', soft: '#f3f4f6' };
 

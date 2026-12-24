@@ -17,6 +17,7 @@ import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execSync } from 'node:child_process';
+import { GUARD_HELPERS, TEMP_SUFFIX, runId } from './guard.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => {
@@ -32,16 +33,16 @@ const widths = (opt('--widths') || '768,390').split(',').map(Number);
 const cli = process.env.FIGMA_CLI || 'figma-cli';
 
 // Una llamada por ancho: cada una queda muy por debajo de los 25 s del plugin.
-const code = (width, index) => `
+const code = (width, index) => `${GUARD_HELPERS}
 const W = ${width};
 const src = await figma.getNodeByIdAsync(${JSON.stringify(id)});
 const label = W >= 600 ? 'Tablet' : 'Móvil';
 const name = src.name + ' · ' + label + ' ' + W;
 const changes = [];
-// Si ya existe esa versión (una pasada anterior), se rehace desde la original.
-for (const old of src.parent.children.filter((c) => c.name === name)) old.remove();
+// Si ya existe esa versión (una pasada anterior), se rehace desde la original; la anterior se quita al final.
+fsClearTemp(src.parent, name);
 const s = src.clone();
-s.name = name;
+s.name = name + '${TEMP_SUFFIX}';
 src.parent.appendChild(s);
 s.x = src.x + src.width + 120 + ${index} * (W + 120);
 s.y = src.y;
@@ -163,8 +164,9 @@ function visit(n) {
 }
 for (const c of s.children) visit(c);
 if (s.layoutMode === 'HORIZONTAL') { try { s.layoutSizingVertical = 'HUG'; } catch (e) {} }
+const { node: placed, backups } = await fsSwap(s, name, ${JSON.stringify(runId())});
 figma.commitUndo();
-const result = { id: s.id, name: s.name, width: Math.round(s.width), height: Math.round(s.height), changes: changes.slice(0, 40) };
+const result = { id: placed.id, name: placed.name, width: Math.round(placed.width), height: Math.round(placed.height), changes: changes.slice(0, 40), backups };
 JSON.stringify(result)`;
 
 const dir = mkdtempSync(join(tmpdir(), 'fs-responsive-'));

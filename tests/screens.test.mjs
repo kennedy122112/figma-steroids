@@ -2,9 +2,10 @@
 // pantalla, se comprueban y no se pisan entre sí.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createFigma, makeRunner, solid } from './helpers/figma-mock.mjs';
-import { setRunner } from '../skills/figma-wireframe/scripts/lib.mjs';
-import { buildFlow, withRetry } from '../skills/figma-wireframe/scripts/screens.mjs';
+import { setRunner, withRetry } from '../skills/figma-wireframe/scripts/lib.mjs';
+import { buildFlow } from '../skills/figma-wireframe/scripts/screens.mjs';
 
 const txt = (characters) => ({ type: 'TEXT', name: characters, characters, fontName: { family: 'Roboto', style: 'Regular' }, fontSize: 15 });
 const btn = (label) => ({ type: 'INSTANCE', name: 'WF/Botón', children: [txt(label)] });
@@ -101,4 +102,81 @@ test('withRetry repite lo que falla y se rinde tras los intentos', async () => {
   assert.equal(await withRetry(async () => { if (++n < 3) throw new Error('x'); return 'ok'; }, { wait: 0 }), 'ok');
   assert.equal(n, 3);
   await assert.rejects(withRetry(async () => { throw new Error('siempre'); }, { attempts: 2, wait: 0 }), /siempre/);
+});
+
+// ---- Dibujar de verdad, con el kit completo ----
+const drawn = {
+  flow: 'Asistencia',
+  screens: [
+    { id: 'inicio', name: '1 · Inicio', top: { kit: 'Barra superior', texts: ['‹', 'Asistencia', '?'] }, body: [{ text: 'Hola, Ana', size: 24 }, { row: [{ kit: 'Chip', texts: ['Sin marcar'] }] }, { kit: 'Botón principal', texts: ['Marcar entrada'], fill: true }], bottom: { kit: 'Pestañas' }, links: [{ on: 'Marcar entrada', to: 'verificando' }] },
+    { id: 'verificando', name: '2 · Verificando', body: [{ kit: 'Botón', texts: ['Volver'] }], links: [{ on: 'Volver', to: 'inicio' }] },
+  ],
+};
+const retry = { attempts: 1, wait: 0 };
+const names = () => page().children.map((c) => c.name).filter((n) => /^\d/.test(n)).sort();
+function empty() {
+  fx = createFigma({ pages: [{ name: 'vacía' }] });
+  runner = makeRunner(fx.figma);
+  setRunner(runner);
+}
+
+test('dibuja el flujo con el kit y repetirlo no deja copias ni restos', async () => {
+  empty();
+  const logs = [];
+  const first = await buildFlow(drawn, { retry, log: (m) => logs.push(m) });
+  assert.deepEqual(first.failedScreens, [], logs.join('\n'));
+  assert.equal(first.verifiedLinks, 2);
+  const again = await buildFlow(drawn, { retry });
+  assert.deepEqual(again.backups, []);
+  assert.equal(again.verifiedLinks, 2);
+  assert.deepEqual(names(), ['1 · Inicio', '2 · Verificando']);
+  assert.equal(page().flowStartingPoints.length, 1);
+});
+
+test('un wireframe retocado a mano se guarda al redibujar', async () => {
+  empty();
+  await buildFlow(drawn, { retry });
+  screen('1 · Inicio').findOne((n) => n.characters === 'Hola, Ana').characters = 'Buenos días, Ana';
+  const r = await buildFlow(drawn, { retry });
+  assert.deepEqual(r.backups, ['1 · Inicio · anterior']);
+  assert.ok(screen('1 · Inicio · anterior').findOne((n) => n.characters === 'Buenos días, Ana'));
+  assert.equal(r.verifiedLinks, 2);
+});
+
+test('un enlace puesto a mano no se olvida al pasar por --links-only', async () => {
+  empty();
+  await buildFlow(drawn, { retry });
+  const title = screen('1 · Inicio').findOne((n) => n.characters === 'Hola, Ana');
+  await title.setReactionsAsync([{ trigger: { type: 'ON_CLICK' }, actions: [{ type: 'NODE', destinationId: screen('2 · Verificando').id, navigation: 'NAVIGATE' }] }]);
+  await buildFlow(drawn, { retry, linksOnly: true });
+  const r = await buildFlow(drawn, { retry });
+  assert.deepEqual(r.backups, ['1 · Inicio · anterior']);
+});
+
+test('si el dibujo se corta, la pantalla anterior sigue y no quedan restos', async () => {
+  empty();
+  await buildFlow(drawn, { retry });
+  const before = screen('1 · Inicio').id;
+  setRunner(async (code) => runner(code.includes('const S = {"id":"inicio"') ? code.replace('const placed = await fsSwap(scr', "throw new Error('timeout'); const placed = await fsSwap(scr") : code));
+  const r = await buildFlow(drawn, { retry });
+  assert.deepEqual(r.failedScreens, ['1 · Inicio']);
+  assert.equal(screen('1 · Inicio').id, before);
+  assert.deepEqual(names(), ['1 · Inicio', '2 · Verificando']);
+  assert.equal(r.verifiedLinks, 2);
+});
+
+test('la protección es la misma en las dos skills que la usan', () => {
+  const read = (skill) => readFileSync(new URL(`../skills/${skill}/scripts/guard.mjs`, import.meta.url), 'utf8');
+  assert.equal(read('figma-build-ui'), read('figma-wireframe'));
+});
+
+test('figma-cli ejecuta dos veces el mismo código: el aviso de la pantalla guardada no se pierde', async () => {
+  empty();
+  await buildFlow(drawn, { retry });
+  screen('1 · Inicio').findOne((n) => n.characters === 'Hola, Ana').characters = 'Retocado';
+  setRunner(async (code) => { await runner(code); return runner(code); });
+  const r = await buildFlow(drawn, { retry });
+  assert.deepEqual(r.backups, ['1 · Inicio · anterior']);
+  assert.deepEqual(names(), ['1 · Inicio', '1 · Inicio · anterior', '2 · Verificando']);
+  assert.equal(r.verifiedLinks, 2);
 });

@@ -16,6 +16,7 @@ import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execSync } from 'node:child_process';
+import { GUARD_HELPERS, TEMP_SUFFIX, runId } from './guard.mjs';
 
 const STYLES = {
   gris: { ink: '#4b5563', paper: '#ffffff', soft: '#e5e7eb' },
@@ -41,7 +42,7 @@ if (!id || !STYLES[style] || !['wirebox', 'suave'].includes(look)) {
 }
 const cli = process.env.FIGMA_CLI || 'figma-cli';
 
-const code = `
+const code = `${GUARD_HELPERS}
 const S = ${JSON.stringify(STYLES[style])};
 const STYLE = ${JSON.stringify(style)};
 const WIREBOX = ${JSON.stringify(look === 'wirebox')};
@@ -51,14 +52,15 @@ const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
 const src = await figma.getNodeByIdAsync(${JSON.stringify(id)});
 const name = src.name + ' · Wireframe (' + STYLE + (WIREBOX ? '' : ', suave') + ')';
-// Si ya existe (una pasada anterior), se rehace desde la original.
-for (const old of src.parent.children.filter((c) => c.name === name)) old.remove();
+// Si ya existe (una pasada anterior), se rehace desde la original; la anterior se quita al final.
+fsClearTemp(src.parent, name);
+const before = src.parent.children.find((c) => c.name === name);
 const w = src.clone();
-w.name = name;
+w.name = name + '${TEMP_SUFFIX}';
 src.parent.appendChild(w);
 // A la derecha de todo lo que ya hay en la página, a la altura de la original.
 const right = src.parent.children.filter((c) => c !== w).reduce((m, c) => Math.max(m, c.x + c.width), 0);
-w.x = right + 120; w.y = src.y;
+w.x = before ? before.x : right + 120; w.y = before ? before.y : src.y;
 
 const count = { boxes: 0, texts: 0, icons: 0, images: 0 };
 // Wire Box pone todos los textos en Roboto Regular; si no está, Inter Regular.
@@ -126,8 +128,9 @@ async function visit(n, root) {
   if ('children' in n) for (const c of n.children) await visit(c, root);
 }
 await visit(w, w);
+const { node: placed, backups } = await fsSwap(w, name, ${JSON.stringify(runId())});
 figma.commitUndo();
-const result = { id: w.id, name: w.name, look: WIREBOX ? 'wirebox' : 'suave', style: STYLE, font: FONT && FONT.family, ...count };
+const result = { id: placed.id, name: placed.name, look: WIREBOX ? 'wirebox' : 'suave', style: STYLE, font: FONT && FONT.family, ...count, backups };
 JSON.stringify(result)`;
 
 const dir = mkdtempSync(join(tmpdir(), 'fs-wireframe-'));

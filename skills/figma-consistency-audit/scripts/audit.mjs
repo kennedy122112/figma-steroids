@@ -37,6 +37,9 @@ function batchCode({ ids, pageName, fix, components }) {
 const IDS = ${JSON.stringify(ids)};
 const PAGE = ${JSON.stringify(pageName)};
 const FIX = ${!!fix};
+// Cada fuente se pide una sola vez: con Figma detrás de otra ventana, pedirla texto por texto se congela.
+const FONTS = new Map();
+const loadFont = (f) => { const k = f.family + '/' + f.style; if (!FONTS.has(k)) FONTS.set(k, figma.loadFontAsync(f)); return FONTS.get(k); };
 const components = ${JSON.stringify(components)};
 const EXAMPLES = 5;
 const hex = (c) => '#' + [c.r, c.g, c.b].map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
@@ -120,7 +123,7 @@ async function visit(node) {
       const same = (a, b) => a === b || b === figma.mixed;
       const ex = textStyles.find((t) => t.family === node.fontName.family && t.style === node.fontName.style && Math.abs(t.size - node.fontSize) < 0.5 && (t.lh === null || lh === null || Math.abs(t.lh - lh) < 0.5)
         && node.letterSpacing !== figma.mixed && t.ls === JSON.stringify(node.letterSpacing) && same(t.tcase, node.textCase) && same(t.deco, node.textDecoration));
-      if (FIX && ex) { await figma.loadFontAsync(ex.s.fontName); await node.setTextStyleIdAsync(ex.s.id); fixed.text++; totals.textsStyled++; }
+      if (FIX && ex) { await loadFont(ex.s.fontName); await node.setTextStyleIdAsync(ex.s.id); fixed.text++; totals.textsStyled++; }
       else {
         const near = textStyles.reduce((best, t) => { const d = Math.abs(t.size - node.fontSize) + (t.style === node.fontName.style ? 0 : 2); return !best || d < best.d ? { name: t.s.name, d } : best; }, null);
         add(groups.text, node.fontName.family + '/' + node.fontName.style + '/' + node.fontSize + '/' + lh,

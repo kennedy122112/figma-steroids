@@ -32,7 +32,8 @@ Cuando el usuario cuenta una idea ("un control biométrico fácil para la asiste
    principal, Campo, Tarjeta, Fila, Imagen, Visor de cámara, Barra superior, Pestañas, Chip, Avatar)
    y luego cada pantalla con auto-layout, en fila y en el orden del flujo, con flechas entre las
    vecinas, debajo a dónde lleva cada una, y los **enlaces de prototipo** (Presentar en Figma y se
-   navega). Repetirlo rehace las pantallas con el mismo nombre, sin duplicar. Si una pantalla falla
+   navega). Repetirlo rehace las pantallas con el mismo nombre, sin duplicar (ver *Repetir sin
+   perder trabajo*). Si una pantalla falla
    (el plugin corta la conexión), se reintenta; los enlaces se rehacen siempre al final y el informe
    dice cuántos quedaron de verdad en Figma (`verifiedLinks` de `expectedLinks`). Si falta alguno,
    `node scripts/screens.mjs pantallas.json --links-only` rehace solo enlaces, flechas y notas.
@@ -55,20 +56,37 @@ de texto; si no, primero `figma-design-system`):
    `neutral/0…900`, los elige por su valor y lo marca `(por valor)`) y qué pantallas convierte. Enséñaselo al
    usuario. Si una pieza no tiene pareja o la eligió mal, se corrige con `--map`:
    `--map '{"Fila": "List Item", "Botón": "Button[Variant=Outline]", "Imagen": null}'`
-   (`null` = dejar la pieza de wireframe).
+   (`null` = dejar la pieza de wireframe). `missing` son las piezas que usan las pantallas y no
+   tienen componente; las de `canCreate` (barra de pestañas, avatar, imagen) se pueden crear.
+   Pregunta al usuario antes de añadir componentes a su archivo.
 2. **Convertir:**
    ```
-   node scripts/hifi.mjs --all [--map …]     (o --id "<id>" para algunas)
+   node scripts/hifi.mjs --all [--map …] [--create-missing]     (o --id "<id>" para algunas)
    ```
    Crea `<pantalla> · Alta fidelidad` debajo de cada una; las originales no se tocan. En la copia:
    las piezas del kit pasan a instancias del sistema con los mismos textos, el mismo ancho y los
    mismos enlaces; los grises se vinculan a variables; cada texto toma el estilo de tamaño más
    cercano; espaciados y radios, el token más cercano (a 4 px como mucho). Los enlaces del
-   prototipo pasan a ir entre las copias, con su propio punto de inicio. Repetirlo rehace las copias.
+   prototipo pasan a ir entre las copias, con su propio punto de inicio.
+   - **Chips:** si el componente tiene variantes de estado, cada chip toma la suya por su texto
+     ("Aprobado" → éxito, "Sin marcar" → pendiente, "Rechazado" → error); los filtros ("Esta
+     semana") quedan neutros. Para forzar una: `--map '{"Chip": "Badge[Type=Neutral]"}'`.
+   - **`--create-missing`:** crea en el marco «Componentes nuevos», con las variables del archivo,
+     una `Tab Bar` con una variante por pestaña activa e iconos de Lucide según el nombre (Inicio →
+     casa, Perfil → persona), `Avatar` e `Image`. Una vez por archivo: después se reutilizan.
 3. **Revisar:** captura las copias (`figma-cli verify "<id>" --save …`). El informe de cada pantalla
-   dice qué piezas cambió (`swapped`), cuáles quedaron en wireframe (`kept`) y los errores. Lo que
+   dice qué piezas cambió (`swapped`), cuáles quedaron en wireframe (`kept`), los textos que no
+   caben en el componente elegido (`textsDropped`: suele ser que toca otro componente con `--map`),
+   los enlaces perdidos (`linksLost`, debe ser 0), las pantallas que fallaron y los errores. Lo que
    quede (una imagen real, un icono, jerarquía fina) se termina con `figma-build-ui`, y
    `figma-consistency-audit` confirma que todo usa el sistema.
+
+## Repetir sin perder trabajo
+`screens.mjs`, `hifi.mjs` y `wireframe.mjs` dibujan la pantalla nueva aparte y solo al terminarla
+quitan la anterior: si el plugin se corta, la anterior sigue ahí. Si la anterior tenía **cambios
+hechos a mano** (o es de una versión que no dejaba marca), no se borra: se guarda como
+`<pantalla> · anterior` debajo de todo y sale en `backups`. Díselo al usuario, para que recupere lo
+que quiera de ella y la borre cuando ya no la necesite; no la borres tú.
 
 ## De una pantalla terminada a wireframe
 ```

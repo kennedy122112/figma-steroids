@@ -7,6 +7,30 @@ Cambios de cada versión de figma-steroids. Formato basado en
 Casi todas las correcciones salen de pruebas reales contra Figma Desktop con Claude Code y
 OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 
+## [0.23.0] - 2026-12-24
+
+### Corregido
+- **Repetir un script ya no pierde trabajo.** `screens.mjs`, `hifi.mjs`, `wireframe.mjs` y
+  `responsive.mjs` borraban la pantalla anterior antes de dibujar la nueva. Ahora la quitan solo
+  cuando la nueva está terminada y, si tenía cambios hechos a mano, la guardan como «· anterior».
+- **Con Figma detrás de otra ventana, los scripts ya no se quedan parados.** Cargaban la fuente texto
+  por texto y Figma congela esas cargas a partir de la sexta. Ahora piden cada fuente una sola vez:
+  7 pantallas pasan de casi 2 minutos a 9 segundos. Aplica también a la auditoría.
+- Si figma-cli repetía un comando que ya había terminado, se perdía el aviso de la pantalla guardada.
+- `hifi.mjs` perdía los enlaces puestos dentro de una pieza (una pestaña, el texto de una fila) al
+  cambiarla por el componente, y con `--id` rompía los que llegaban desde las demás copias.
+- Los textos de ejemplo del componente («Card description») quedaban a la vista cuando la pieza
+  tenía menos textos, y los que no cabían desaparecían sin aviso (ahora, en `textsDropped`).
+- La etiqueta de un campo ocupaba el sitio del valor si el componente solo tenía uno.
+
+### Añadido
+- `hifi.mjs`: cada chip toma la variante de su estado; los filtros quedan neutros.
+- `hifi.mjs --create-missing`: crea con las variables del archivo la barra de pestañas (con iconos
+  de Lucide y una variante por pestaña activa), el avatar y la imagen que falten.
+- `hifi.mjs` reintenta cada pantalla, sigue con las demás si una falla y termina con error si faltan
+  pantallas o enlaces.
+- Los textos se escriben por la propiedad del componente cuando la tiene.
+
 ## [0.22.1] - 2026-11-21
 
 ### Corregido
@@ -360,6 +384,7 @@ OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 - Primera versión: 5 skills, 3 agentes, plugin de Claude Code, plantillas, guía de
   contribución y validador.
 
+[0.23.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kennedy122112/figma-steroids/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.20.0...v0.21.0

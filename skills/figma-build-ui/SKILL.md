@@ -91,6 +91,9 @@ Para *"hazla responsive"* / *"versión móvil"* de una pantalla de escritorio:
 ```
 node scripts/responsive.mjs --id "<id de la pantalla>" [--widths 768,390]
 ```
+Repetirlo rehace esas versiones; si una tenía cambios hechos a mano, se guarda como `… · anterior`
+(sale en `backups`: díselo al usuario).
+
 Copia la pantalla a su derecha como `… · Tablet 768` y `… · Móvil 390` (la original no se toca;
 si ya existen, las rehace) y reorganiza el auto-layout: oculta el menú lateral por debajo de
 1024 px, pasa las filas de tarjetas a 2 columnas (tablet) o en columna (móvil), apila las filas

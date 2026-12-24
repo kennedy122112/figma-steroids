@@ -20,7 +20,7 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
 
   const alias = (v) => ({ type: 'VARIABLE_ALIAS', id: v.id });
 
-  const METHODS = new Set(['resize', 'setBoundVariable', 'setTextStyleIdAsync', 'getRangeAllFontNames', 'getMainComponentAsync', 'createInstance', 'setReactionsAsync', 'clone', 'remove', 'appendChild', 'insertChild', 'findAll', 'findOne', 'findAllWithCriteria', 'loadAsync']);
+  const METHODS = new Set(['resize', 'setBoundVariable', 'setTextStyleIdAsync', 'getRangeAllFontNames', 'getMainComponentAsync', 'createInstance', 'setReactionsAsync', 'clone', 'remove', 'appendChild', 'insertChild', 'findAll', 'findOne', 'findAllWithCriteria', 'loadAsync', 'getSharedPluginData', 'setSharedPluginData', 'setProperties', 'setRangeFontName']);
 
   // Copia "plana" de un nodo, para clonarlo o instanciarlo.
   function toSpec(n) {
@@ -88,6 +88,13 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
       let top = n; while (top.parent && top.parent.type !== 'PAGE') top = top.parent;
       if (rs.length && top.parent && !top.parent.flowStartingPoints.length) top.parent.flowStartingPoints = [{ nodeId: top.id, name: 'Flow 1' }];
     };
+    // Datos ocultos del plugin: se copian al clonar, como en Figma.
+    n.shared = { ...(n.shared || {}) };
+    n.getSharedPluginData = (ns, key) => n.shared[`${ns}/${key}`] || '';
+    n.setSharedPluginData = (ns, key, value) => {
+      if (typeof value !== 'string') throw new Error('setSharedPluginData solo admite texto');
+      n.shared[`${ns}/${key}`] = value;
+    };
     n.resize = (w, h) => { n.width = w; n.height = h; };
     n.clone = () => {
       const c = makeNode(toSpec(n), n.parent);
@@ -101,12 +108,20 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
       n.parent = null;
     };
     if (n.type === 'INSTANCE') {
+      n.setProperties = (props) => {
+        for (const [key, value] of Object.entries(props)) {
+          const refs = findAll(n, (t) => t.componentPropertyReferences && t.componentPropertyReferences.characters === key);
+          if (!refs.length) throw new Error(`no existe la propiedad ${key}`);
+          refs.forEach((t) => { t.characters = value; t.viaProperty = true; });
+        }
+      };
       n.getMainComponentAsync = async () => byId.get(n.mainId) || null;
     }
     if (n.type === 'COMPONENT') {
       n.createInstance = () => {
         const spec = toSpec(n);
         delete spec.reactions;
+        delete spec.shared;
         return makeNode({ ...spec, type: 'INSTANCE', mainId: n.id }, null);
       };
     }
@@ -121,6 +136,7 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
       n.textDecoration = n.textDecoration || 'NONE';
       n.characters = n.characters ?? n.name;
       n.getRangeAllFontNames = () => [n.fontName];
+      n.setRangeFontName = (from, to, font) => { n.fontName = { ...font }; };
       n.setTextStyleIdAsync = async (id) => {
         const s = styles.find((x) => x.id === id);
         if (!s) throw new Error(`estilo ${id} no existe`);
@@ -161,10 +177,20 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
     return page;
   });
   // Instancias declaradas con { type: 'INSTANCE', of: '<nombre del componente>' }.
-  const comps = [...byId.values()].filter((n) => n.type === 'COMPONENT');
-  for (const n of [...byId.values()]) {
-    if (n.type === 'INSTANCE' && n.of && !n.mainId) n.mainId = (comps.find((c) => c.name === n.of) || {}).id;
-  }
+  const linkInstances = () => {
+    const comps = [...byId.values()].filter((n) => n.type === 'COMPONENT');
+    for (const n of [...byId.values()]) {
+      if (n.type === 'INSTANCE' && n.of && !n.mainId) n.mainId = (comps.find((c) => c.name === n.of) || {}).id;
+    }
+  };
+  linkInstances();
+  // Añade un nodo a un archivo ya creado.
+  const add = (parentId, spec) => {
+    const n = makeNode(spec, null);
+    byId.get(parentId).appendChild(n);
+    linkInstances();
+    return n;
+  };
 
   const cols = collections.map((c) => ({ modes: [{ modeId: `${c.id}-m1`, name: 'Mode 1' }], ...c }));
   const vars = variables.map((v) => ({ ...v }));
@@ -185,6 +211,25 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
     loadFontAsync: async () => {},
     getLocalTextStylesAsync: async () => [...styles],
     createFrame: () => makeNode({ type: 'FRAME', name: 'Frame', children: [] }, null),
+    createComponent: () => makeNode({ type: 'COMPONENT', name: 'Component', children: [] }, null),
+    createComponentFromNode: (node) => {
+      const { parent } = node;
+      const c = makeNode({ ...toSpec(node), type: 'COMPONENT' }, null);
+      parent.insertChild(parent.children.indexOf(node), c);
+      node.remove();
+      return c;
+    },
+    combineAsVariants: (list, parent) => {
+      if (!list.length || list.some((c) => c.type !== 'COMPONENT')) throw new Error('combineAsVariants solo admite componentes');
+      const set = makeNode({ type: 'COMPONENT_SET', name: 'Component Set', children: [] }, null);
+      parent.appendChild(set);
+      list.forEach((c) => set.appendChild(c));
+      return set;
+    },
+    createNodeFromSvg: (svg) => {
+      if (!/^<svg [^>]*width="\d+"[^>]*viewBox=/.test(svg)) throw new Error('SVG sin width o viewBox');
+      return makeNode({ type: 'FRAME', name: 'svg', svg, children: [{ type: 'VECTOR', name: 'Vector', strokes: [solid('#000000')] }] }, null);
+    },
     createVector: () => makeNode({ type: 'VECTOR', name: 'Vector' }, null),
     createEllipse: () => makeNode({ type: 'ELLIPSE', name: 'Ellipse' }, null),
     createText: () => makeNode({ type: 'TEXT', name: 'Text', characters: '', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 12 }, null),
@@ -210,7 +255,7 @@ export function createFigma({ name = 'Archivo de prueba', pages = [], collection
       },
     },
   };
-  return { figma, undo, byId, styles, vars, cols };
+  return { figma, undo, byId, styles, vars, cols, add };
 }
 
 // Imita a `figma-cli eval`: devuelve (como texto) el valor de la expresión tras el último ";".

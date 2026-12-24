@@ -26,50 +26,34 @@
 //   Filas y columnas dentro de una columna ocupan el ancho; "hug": true las deja a su tamaño.
 //   { "spacer": true }                                                        (empuja lo siguiente al final)
 // Cada pantalla es una llamada a Figma (el plugin corta a los 25 s) y se reintenta si falla.
-// Repetirlo rehace las pantallas con el mismo nombre; el kit se reutiliza. Los enlaces se rehacen
-// siempre al final, aunque alguna pantalla falle (rehacer una pantalla borra los enlaces que
-// llegaban a ella), y se comprueba cuántos quedaron de verdad en Figma.
+// Repetirlo rehace las pantallas con el mismo nombre; el kit se reutiliza. La pantalla anterior no se
+// quita hasta que la nueva está terminada y, si tenía cambios hechos a mano, se guarda como
+// "<nombre> · anterior" (guard.mjs). Los enlaces se rehacen siempre al final, aunque alguna
+// pantalla falle, y se comprueba cuántos quedaron de verdad en Figma.
 //
 //   node screens.mjs pantallas.json --links-only   solo enlaces, flechas y notas, sin redibujar
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { figmaRun, FIGMA_HELPERS } from './lib.mjs';
+import { figmaRun, withRetry, FIGMA_HELPERS } from './lib.mjs';
+import { GUARD_HELPERS, cleanupCode, runId, tempName } from './guard.mjs';
 import { KIT_CODE } from './kit.mjs';
 
 const GAP = 160;
 const sizeOf = (spec) => (spec.device === 'desktop' ? { w: 1440, h: 900 } : { w: 390, h: 844 });
 
-// Reintenta una llamada a Figma: el plugin a veces corta la conexión o tarda más de la cuenta.
-// Solo para llamadas idempotentes (rehacer una pantalla reemplaza la del mismo nombre).
-export async function withRetry(fn, { attempts = 3, wait = 3000, log = () => {} } = {}) {
-  let last;
-  for (let i = 1; i <= attempts; i++) {
-    try {
-      return await fn();
-    } catch (e) {
-      last = e;
-      if (i < attempts) {
-        log(`  intento ${i} falló (${String(e.message).split('\n')[0].slice(0, 120)}); se repite`);
-        await new Promise((r) => setTimeout(r, wait));
-      }
-    }
-  }
-  throw last;
-}
-
-export const buildScreen = (screen, index, kit, size) => `${FIGMA_HELPERS}
+export const buildScreen = (screen, index, kit, size) => `${FIGMA_HELPERS}${GUARD_HELPERS}
 const KIT = ${JSON.stringify(kit)};
 const S = ${JSON.stringify(screen)};
 const W = ${size.w}, H = ${size.h}, X = ${index * (size.w + GAP)};
 const page = figma.currentPage;
-for (const old of page.children.filter((c) => c.name === S.name)) old.remove();
+fsClearTemp(page, S.name);
 const missing = [];
 
 async function setTexts(node, texts) {
   const list = node.findAll((n) => n.type === 'TEXT');
   for (let i = 0; i < Math.min(texts.length, list.length); i++) {
     if (texts[i] == null) continue;
-    await figma.loadFontAsync(list[i].fontName);
+    await fsFont(list[i].fontName);
     list[i].characters = String(texts[i]);
   }
 }
@@ -106,7 +90,7 @@ async function build(n, parent) {
   return node;
 }
 
-const scr = box(S.name, 'col', { fill: P.paper });
+const scr = box(${JSON.stringify(tempName(screen.name))}, 'col', { fill: P.paper });
 scr.primaryAxisSizingMode = 'FIXED'; scr.counterAxisSizingMode = 'FIXED'; scr.resize(W, H);
 scr.counterAxisAlignItems = 'MIN'; scr.clipsContent = true;
 page.appendChild(scr);
@@ -117,17 +101,21 @@ scr.appendChild(body);
 body.layoutSizingHorizontal = 'FILL'; body.layoutGrow = 1;
 for (const n of S.body || []) await build(n, body);
 if (S.bottom) { const b = await build(S.bottom, scr); if (b) b.layoutSizingHorizontal = 'FILL'; }
+// Terminada: ocupa el lugar de la anterior.
+const placed = await fsSwap(scr, S.name, ${JSON.stringify(runId())});
 figma.commitUndo();
-JSON.stringify({ id: scr.id, missing })`;
+JSON.stringify({ id: placed.node.id, missing, backups: placed.backups })`;
 
 // Enlaces de prototipo, flechas entre pantallas vecinas y "lleva a" debajo de cada una. Busca las
 // pantallas por nombre en la página: funciona aunque alguna no se haya podido redibujar.
-export const flowCode = (spec) => `${FIGMA_HELPERS}
+export const flowCode = (spec) => `${FIGMA_HELPERS}${GUARD_HELPERS}
 const SCREENS = ${JSON.stringify(spec.screens.map((s) => ({ id: s.id, name: s.name, links: s.links || [] })))};
 const FLOW = ${JSON.stringify(spec.flow || 'Flujo')};
 const page = figma.currentPage;
 const byKey = {};
 for (const s of SCREENS) { const n = page.children.find((c) => c.name === s.name); if (n) byKey[s.id] = n; };
+// Pantallas con enlaces puestos a mano: no se vuelve a guardar su marca, para que se note.
+const relinkedByHand = new Set(Object.values(byKey).filter(fsLinksChanged));
 const missingScreens = SCREENS.filter((s) => !byKey[s.id]).map((s) => s.name);
 for (const old of page.children.filter((c) => c.name === '__flujo')) old.remove();
 const deco = figma.createFrame(); deco.name = '__flujo'; deco.fills = []; deco.clipsContent = false; page.appendChild(deco);
@@ -165,6 +153,7 @@ for (const [target, reactions] of pending) {
   try { await target.setReactionsAsync(reactions); linked += reactions.length; }
   catch (e) { unlinked.push(target.name + ' (' + e.message + ')'); }
 };
+for (const n of Object.values(byKey)) if (!relinkedByHand.has(n)) n.setSharedPluginData(FS_NS, 'links', String(fsLinks(n)));
 for (const s of SCREENS) {
   const n = byKey[s.id];
   if (!n || !notes[n.id]) continue;
@@ -186,24 +175,28 @@ JSON.stringify({ screens, linked, present, unlinked, missingScreens })`;
 
 export async function buildFlow(spec, { linksOnly = false, log = () => {}, retry = {} } = {}) {
   const failed = [];
+  const backups = [];
   if (!linksOnly) {
     const size = sizeOf(spec);
     const { kit } = await withRetry(() => figmaRun(KIT_CODE), { ...retry, log });
     for (const [i, s] of spec.screens.entries()) {
       try {
-        const r = await withRetry(() => figmaRun(buildScreen(s, i, kit, size)), { ...retry, log });
+        const code = buildScreen(s, i, kit, size);
+        const r = await withRetry(() => figmaRun(code), { ...retry, log });
+        for (const b of r.backups || []) { backups.push(b.name); log(`  «${s.name}» ${b.why}: la anterior queda guardada como «${b.name}»`); }
         log(`✓ ${s.name}${r.missing.length ? ' (faltan en el kit: ' + r.missing.join(', ') + ')' : ''}`);
       } catch (e) {
         failed.push(s.name);
         log(`✗ ${s.name}: ${String(e.message).split('\n')[0]}`);
       }
     }
+    // Lo que quedó a medio dibujar. La pantalla anterior, si la había, sigue en su sitio.
+    if (failed.length) await figmaRun(cleanupCode(failed)).catch(() => {});
   }
-  // Los enlaces se hacen siempre, aunque alguna pantalla haya fallado: rehacer una pantalla borra
-  // los enlaces que llegaban a ella y, sin este paso, el prototipo quedaría roto.
+  // Los enlaces se hacen siempre, aunque alguna pantalla haya fallado.
   const flow = await withRetry(() => figmaRun(flowCode(spec)), { ...retry, log });
   const expected = spec.screens.reduce((n, s) => n + (s.links || []).length, 0);
-  return { screens: flow.screens, prototypeLinks: flow.linked, verifiedLinks: flow.present, expectedLinks: expected, notLinked: flow.unlinked, failedScreens: failed, missingScreens: flow.missingScreens };
+  return { screens: flow.screens, prototypeLinks: flow.linked, verifiedLinks: flow.present, expectedLinks: expected, notLinked: flow.unlinked, failedScreens: failed, backups, missingScreens: flow.missingScreens };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
