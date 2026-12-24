@@ -7,6 +7,14 @@ Cambios de cada versión de figma-steroids. Formato basado en
 Casi todas las correcciones salen de pruebas reales contra Figma Desktop con Claude Code y
 OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 
+## [0.25.0] - 2026-12-24
+
+### Añadido
+- **Los scripts recuperan solos la conexión con Figma.** Con la computadora muy cargada, figma-cli
+  podía cambiar su clave y desde ahí fallaba todo con «Not connected to Figma». Ahora se detecta, se
+  reinicia y se repite el comando, solo cuando es seguro que no llegó a ejecutarse. También vuelven a
+  encender figma-cli si se apagó por inactividad y, si el plugin está cerrado, lo dicen.
+
 ## [0.24.0] - 2026-12-24
 
 ### Añadido
@@ -392,6 +400,7 @@ OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 - Primera versión: 5 skills, 3 agentes, plugin de Claude Code, plantillas, guía de
   contribución y validador.
 
+[0.25.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kennedy122112/figma-steroids/compare/v0.22.0...v0.22.1

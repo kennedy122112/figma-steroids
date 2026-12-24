@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { execSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { figmaCli } from './cli.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -32,7 +33,6 @@ if (!url) {
   process.exit(1);
 }
 
-const cli = process.env.FIGMA_CLI || 'figma-cli';
 const dryRun = flag('--dry-run');
 const out = resolve(opt('--out') || join(tmpdir(), `figma-from-url-${Date.now()}.json`));
 
@@ -64,7 +64,7 @@ async function launch(chromium) {
 function evalFigma(code) {
   const f = join(tmpdir(), `from-url-${Date.now()}.js`);
   writeFileSync(f, code);
-  return execSync(`${cli} eval -f "${f}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split('\n').pop();
+  return figmaCli(`eval -f "${f}"`).trim().split('\n').pop();
 }
 
 // Los estilos de texto del archivo, para que los textos usen textStyle en vez de valores sueltos.

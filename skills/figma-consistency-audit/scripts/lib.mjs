@@ -4,9 +4,8 @@
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execSync } from 'node:child_process';
+import { figmaCli } from './cli.mjs';
 
-const cli = () => process.env.FIGMA_CLI || 'figma-cli';
 let runner = null;
 
 // Para las pruebas: sustituye figma-cli por una función (código → salida de texto, o su promesa).
@@ -21,7 +20,7 @@ function run(code) {
     const f = join(dir, 'code.js');
     writeFileSync(f, code);
     try {
-      return execSync(`${cli()} eval -f "${f}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+      return figmaCli(`eval -f "${f}"`);
     } catch (e) {
       return `${e.stdout || ''}${e.stderr || ''}`;
     }

@@ -17,7 +17,7 @@
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execSync } from 'node:child_process';
+import { figmaCli } from './cli.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => {
@@ -32,7 +32,6 @@ if (!match && !ids.length) {
 }
 const name = opt('--name') || (match ? match[0].toUpperCase() + match.slice(1) : 'Componente');
 const dryRun = args.includes('--dry-run');
-const cli = process.env.FIGMA_CLI || 'figma-cli';
 const BATCH = 8;
 
 const dir = mkdtempSync(join(tmpdir(), 'fs-componentize-'));
@@ -43,7 +42,7 @@ function figmaEval(code) {
   writeFileSync(f, code);
   let raw;
   try {
-    raw = execSync(`${cli} eval -f "${f}"`, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26 });
+    raw = figmaCli(`eval -f "${f}"`);
   } catch (e) {
     raw = `${e.stdout || ""}${e.stderr || ""}`;
   }

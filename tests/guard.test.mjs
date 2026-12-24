@@ -1,13 +1,19 @@
 // wireframe.mjs y responsive.mjs: repetirlos no duplica ni pierde lo retocado a mano.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const run = promisify(execFile);
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
-const env = { ...process.env, FIGMA_CLI: `"${process.execPath}" "${at('./helpers/fake-cli.mjs')}"` };
+// Carpeta de usuario y puerto falsos: la prueba no mira ni toca la conexión real.
+const home = mkdtempSync(join(tmpdir(), 'fs-guard-'));
+after(() => rmSync(home, { recursive: true, force: true }));
+const env = { ...process.env, HOME: home, USERPROFILE: home, FIGMA_DAEMON_PORT: '1', FIGMA_CLI: `"${process.execPath}" "${at('./helpers/fake-cli.mjs')}"` };
 
 for (const [script, args, name] of [
   ['figma-wireframe/scripts/wireframe.mjs', [], 'Panel · Wireframe (gris)'],

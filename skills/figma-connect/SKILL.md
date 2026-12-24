@@ -47,6 +47,8 @@ Si hay varios archivos abiertos, fija el destino con
 - **Errores que mencionan el token (`.daemon-token`)**: quedó un daemon de otra sesión u otra
   herramienta con el token desincronizado. `figma-cli daemon restart` lo arregla y el plugin
   FigCli se reconecta solo.
+  Suele pasar con la computadora muy cargada. Los scripts de las skills lo hacen solos (lo dicen
+  con "Reconectando…"); en los comandos `figma-cli` sueltos, hazlo tú y repite el comando.
 - **Comandos que van al archivo equivocado**: usa `FIGMA_FILE`.
 - **"Pausado desde el plugin figma-steroids"**: el usuario pulsó Pausa en Figma. **No
   reintentes** ni busques otra vía: dile que la ejecución está en pausa y espera a que te

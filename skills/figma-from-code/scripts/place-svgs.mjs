@@ -11,14 +11,14 @@
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execSync } from 'node:child_process';
+import { figmaCli } from './cli.mjs';
 import { fileURLToPath } from 'node:url';
 
 export const SVG_SLOT = '__svg_slot_';
 
 // Una sola llamada a Figma para todos los iconos. Devuelve { placed, missing }.
 // figma-cli eval devuelve lo que va tras el último ";": por eso el "};" antes del resultado.
-export function placeSvgs(svgs, rootId, { cli = process.env.FIGMA_CLI || 'figma-cli' } = {}) {
+export function placeSvgs(svgs, rootId) {
   if (!svgs || !svgs.length) return { placed: 0, missing: [] };
   const code = `
 const root = await figma.getNodeByIdAsync(${JSON.stringify(rootId)});
@@ -46,7 +46,7 @@ JSON.stringify({ placed, missing })`;
   try {
     const f = join(dir, 'place.js');
     writeFileSync(f, code);
-    const out = execSync(`${cli} eval -f "${f}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = figmaCli(`eval -f "${f}"`);
     return JSON.parse(out.trim().split('\n').pop());
   } finally {
     rmSync(dir, { recursive: true, force: true });

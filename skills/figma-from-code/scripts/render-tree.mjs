@@ -15,7 +15,7 @@
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execSync } from 'node:child_process';
+import { figmaCli } from './cli.mjs';
 import { placeSvgs } from './place-svgs.mjs';
 
 const args = process.argv.slice(2);
@@ -34,7 +34,6 @@ const data = JSON.parse(readFileSync(file, 'utf8'));
 const tree = data.tree || data;
 const page = opt('--page');
 const collection = opt('-c', '--collection');
-const cli = process.env.FIGMA_CLI || 'figma-cli';
 const dir = mkdtempSync(join(tmpdir(), 'render-tree-'));
 const quote = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
 const created = [];
@@ -44,7 +43,7 @@ const ATTEMPTS = 3;
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 function run(args) {
-  return execSync(`${cli} ${args}`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return figmaCli(args);
 }
 
 function evalCode(code) {
@@ -162,7 +161,7 @@ const started = Date.now();
 try {
   const rootId = walk(tree, opt('--parent'));
   // Los iconos que no se identificaron se dibujan con el SVG del código (data.svgs).
-  const svgs = placeSvgs(data.svgs, rootId, { cli });
+  const svgs = placeSvgs(data.svgs, rootId);
   console.log(JSON.stringify({ rootId, calls, nodes: tree.count, cleanedDuplicates: cleaned, svgIcons: svgs.placed, svgErrors: svgs.missing, seconds: Math.round((Date.now() - started) / 1000) }));
 } catch (e) {
   // Se para en la primera pieza que falla. Lo creado queda en Figma para revisarlo o borrarlo;

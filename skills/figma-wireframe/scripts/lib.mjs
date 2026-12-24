@@ -2,9 +2,8 @@
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execSync } from 'node:child_process';
+import { figmaCli } from './cli.mjs';
 
-const cli = process.env.FIGMA_CLI || 'figma-cli';
 
 // Ejecuta código de la Plugin API y devuelve el objeto JSON que el código deja al final.
 // figma-cli eval devuelve lo que va tras el último ";": el código debe terminar en "; JSON.stringify(…)".
@@ -16,7 +15,7 @@ export function figmaEval(code) {
     writeFileSync(f, code);
     let raw;
     try {
-      raw = execSync(`${cli} eval -f "${f}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+      raw = figmaCli(`eval -f "${f}"`);
     } catch (e) {
       raw = `${e.stdout || ''}${e.stderr || ''}`;
     }

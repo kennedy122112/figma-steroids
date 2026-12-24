@@ -16,8 +16,8 @@
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execSync } from 'node:child_process';
 import { GUARD_HELPERS, TEMP_SUFFIX, runId } from './guard.mjs';
+import { figmaCli } from './cli.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => {
@@ -30,7 +30,6 @@ if (!id) {
   process.exit(1);
 }
 const widths = (opt('--widths') || '768,390').split(',').map(Number);
-const cli = process.env.FIGMA_CLI || 'figma-cli';
 
 // Una llamada por ancho: cada una queda muy por debajo de los 25 s del plugin.
 const code = (width, index) => `${GUARD_HELPERS}
@@ -177,7 +176,7 @@ try {
     writeFileSync(f, code(w, i));
     let raw;
     try {
-      raw = execSync(`${cli} eval -f "${f}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+      raw = figmaCli(`eval -f "${f}"`);
     } catch (e) {
       raw = `${e.stdout || ''}${e.stderr || ''}`;
     }
