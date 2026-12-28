@@ -315,42 +315,71 @@ function iaCompProps(c) {
     : `${k.split('#')[0]}: ${d.type === 'BOOLEAN' ? 'true|false' : d.type === 'TEXT' ? 'texto' : 'nombre de un componente'}`)).join('; ');
 }
 
+// Lo que llegue a tiempo. La primera vez, Figma puede tardar más de 10 segundos en traer lo de una librería;
+// lo que falte sigue bajando y ya está para el pedido siguiente.
+async function iaWithin(jobs, ms) {
+  const got = [];
+  let timer;
+  await Promise.race([
+    Promise.all(jobs.map((j) => j.then((x) => { if (x) got.push(x); }, () => {}))),
+    new Promise((r) => { timer = setTimeout(r, ms); }),
+  ]);
+  clearTimeout(timer);
+  return got.slice();
+}
+
 // De qué componente es cada instancia: id de la instancia -> { asset, main }.
 async function iaMains(instances, end) {
   const out = new Map();
   for (let i = 0; i < instances.length && Date.now() < end; i += 50) {
-    await Promise.all(instances.slice(i, i + 50).map(async (n) => {
-      const main = await n.getMainComponentAsync().catch(() => null);
-      if (main) out.set(n.id, { asset: iaAsset(main), main });
-    }));
+    const lot = instances.slice(i, i + 50).map((n) => n.getMainComponentAsync().then((main) => main && { id: n.id, asset: iaAsset(main), main }));
+    for (const { id, asset, main } of await iaWithin(lot, Math.max(200, end - Date.now()))) out.set(id, { asset, main });
   }
   return out;
 }
 
+// Buscar instancias en un archivo grande puede bloquear Figma muchos segundos la primera vez. Por eso se mira
+// pantalla a pantalla, con un tope de tiempo, y el pedido siguiente continúa donde se quedó; las pantallas de
+// un archivo suelen repetir los mismos componentes. Sin pausas con setTimeout: con Figma detrás de otra
+// ventana, cada una tarda un segundo o más.
+const IA_SCAN_MS = 2500;
+const IA_FAR_MS = 4000; // variables y estilos de librería
 const iaKey = (c) => c.key || c.id;
+const iaSeen = new Set(); // pantallas ya miradas
+const iaUsed = new Map(); // clave -> { asset, main, uses }: lo encontrado en ellas
 let iaCatalogCache = null; // un duelo lo pide tres veces seguidas
 async function iaCatalog() {
   const here = figma.currentPage;
   if (iaCatalogCache && iaCatalogCache.page === here.id && Date.now() - iaCatalogCache.at < 20000) return iaCatalogCache;
-  const end = Date.now() + 6000; // en archivos enormes se mira lo que dé tiempo, por orden de interés
   const rank = (p) => (p.id === here.id ? 0 : IA_KIT_PAGE.test(p.name) ? 1 : 2);
   const entries = new Map(); // clave -> { asset, main, key, set, uses, from }
-  const instances = [];
+  const screens = [];
   let missing = 0;
+  const endPages = Date.now() + 5000;
   for (const page of [...figma.root.children].sort((a, b) => rank(a) - rank(b))) {
-    if (Date.now() > end) { missing++; continue; }
+    if (Date.now() > endPages) { missing++; continue; }
     if (page.id !== here.id) await page.loadAsync();
     for (const c of page.findAllWithCriteria({ types: ['COMPONENT', 'COMPONENT_SET'] })) {
       if (!iaVariant(c)) entries.set(iaKey(c), { asset: c, key: c.key, set: c.type === 'COMPONENT_SET', uses: 0, from: 'archivo' });
     }
-    instances.push(...page.findAllWithCriteria({ types: ['INSTANCE'] }));
+    screens.push(...page.children);
   }
-  // Las que están dentro de otra instancia van después: suelen repetir los mismos iconos.
-  instances.sort((a, b) => iaInInstance(a) - iaInInstance(b));
-  for (const { asset, main } of (await iaMains(instances.slice(0, 1500), end)).values()) {
-    const e = entries.get(iaKey(asset));
-    if (e) e.uses++;
-    else entries.set(iaKey(asset), { asset, main, key: asset.key, set: asset.type === 'COMPONENT_SET', uses: 1, from: 'librería' });
+  const end = Date.now() + IA_SCAN_MS;
+  for (const s of screens) {
+    if (iaSeen.has(s.id)) continue;
+    if (Date.now() > end) break;
+    iaSeen.add(s.id);
+    const instances = s.type === 'INSTANCE' ? [s] : 'findAllWithCriteria' in s ? s.findAllWithCriteria({ types: ['INSTANCE'] }) : [];
+    // Las que están dentro de otra instancia van después: suelen repetir los mismos iconos.
+    instances.sort((a, b) => (a.id[0] === 'I') - (b.id[0] === 'I'));
+    for (const { asset, main } of (await iaMains(instances.slice(0, 600), end + 1000)).values()) {
+      const u = iaUsed.get(iaKey(asset));
+      if (u) u.uses++; else iaUsed.set(iaKey(asset), { asset, main, uses: 1 });
+    }
+  }
+  for (const [key, { asset, main, uses }] of iaUsed) {
+    if (entries.has(key)) entries.get(key).uses = uses;
+    else entries.set(key, { asset, main, key: asset.key, set: asset.type === 'COMPONENT_SET', uses, from: 'librería' });
   }
   const saved = (await figma.clientStorage.getAsync('librerias')) || {};
   for (const [name, kit] of Object.entries(saved)) {
@@ -373,8 +402,12 @@ async function iaLibrary(roots, skip = []) {
     for (const b of Object.values(n.boundVariables || {})) for (const a of Array.isArray(b) ? b : [b]) if (a && a.id && !local.has(a.id)) used.add(a.id);
   }
   const usedStyles = new Set(texts.map((t) => t.textStyleId).filter((id) => typeof id === 'string' && id && !styles.some((x) => x.id === id)));
-  vars.push(...(await Promise.all([...used].slice(0, 100).map((id) => figma.variables.getVariableByIdAsync(id).catch(() => null)))).filter(Boolean));
-  styles.push(...(await Promise.all([...usedStyles].slice(0, 30).map((id) => figma.getStyleByIdAsync(id).catch(() => null)))).filter(Boolean));
+  const [farVars, farStyles] = await Promise.all([
+    iaWithin([...used].slice(0, 150).map((id) => figma.variables.getVariableByIdAsync(id)), IA_FAR_MS),
+    iaWithin([...usedStyles].slice(0, 30).map((id) => figma.getStyleByIdAsync(id)), IA_FAR_MS),
+  ]);
+  vars.push(...farVars);
+  styles.push(...farStyles);
   for (const v of vars) {
     lib.names.set(v.id, v.name);
     const map = { COLOR: lib.colors, FLOAT: lib.numbers }[v.resolvedType];
@@ -385,18 +418,24 @@ async function iaLibrary(roots, skip = []) {
   const { entries, missing } = await iaCatalog();
   lib.missing = missing;
   const mains = await iaMains(inside(['INSTANCE']).slice(0, 600), Date.now() + 3000);
-  const mine = new Map(); // cuántas veces lo usa ya este diseño
-  for (const { asset } of mains.values()) mine.set(iaKey(asset), (mine.get(iaKey(asset)) || 0) + 1);
+  const mine = new Map(); // cuántas veces lo usa ya este diseño, sin contar lo que va dentro de otro componente
+  for (const [id, { asset }] of mains) {
+    if (id[0] !== 'I') mine.set(iaKey(asset), (mine.get(iaKey(asset)) || 0) + 1);
+  }
+  const all = new Map(entries);
+  for (const { asset, main } of mains.values()) {
+    if (!all.has(iaKey(asset))) all.set(iaKey(asset), { asset, main, key: asset.key, set: asset.type === 'COMPONENT_SET', uses: 1, from: 'librería' });
+  }
   const list = [];
-  for (const [key, e] of entries) {
+  for (const [key, e] of all) {
     const { asset } = e;
     if (asset && (asset.removed || skip.includes(asset.id))) continue;
     const name = asset ? asset.name : e.name;
     if (IA_PRIVATE.test(name) && !mine.has(key)) continue;
-    list.push({ ...e, id: key, name, icon: asset ? Math.max(asset.width, asset.height) <= 32 : e.icon, mine: mine.get(key) || 0 });
+    list.push({ ...e, id: key, name, icon: asset ? iaTiny(e.main || (e.set && asset.defaultVariant) || asset) : e.icon, mine: mine.get(key) || 0 });
   }
-  // Primero lo que ya usa el diseño, luego lo más usado, y los iconos al final.
-  list.sort((a, b) => b.mine - a.mine || !!a.icon - !!b.icon || b.uses - a.uses);
+  // Los iconos al final; antes, primero lo que ya usa el diseño y luego lo más usado en el archivo.
+  list.sort((a, b) => !!a.icon - !!b.icon || b.mine - a.mine || b.uses - a.uses);
   const byKey = new Map();
   for (const e of list) {
     let name = e.name;
@@ -411,6 +450,7 @@ async function iaLibrary(roots, skip = []) {
   return lib;
 }
 
+const iaTiny = (c) => Math.max(c.width, c.height) <= 32;
 const iaCompLine = ([name, e]) => `- ${name}${e.props ? ` {${e.props}}` : ''}`;
 function iaLibraryText(lib) {
   const out = [];
@@ -625,7 +665,9 @@ const iaIsRoot = (ctx, node) => ctx.roots.some((r) => (ctx.map.get(r.ref) || {})
 function iaGet(ctx, ref) {
   const node = ctx.map.get(ref);
   if (!node) throw new Error(`no existe "${ref}"`);
-  if (node.removed) throw new Error(`"${ref}" ya no existe: usa leer para ver las referencias actuales`);
+  let gone = true;
+  try { gone = node.removed; } catch (e) { /* una capa de instancia que se ocultó: Figma ya no la da */ }
+  if (gone) throw new Error(`"${ref}" ya no existe: usa leer para ver las referencias actuales`);
   return node;
 }
 
@@ -837,7 +879,7 @@ const IA_ORDERS = {
     for (let i = 0; i < found.length; i += 50) {
       await Promise.all(found.slice(i, i + 50).map(async (c) => {
         const status = await c.getPublishStatusAsync().catch(() => 'UNPUBLISHED');
-        if (status !== 'UNPUBLISHED') items.push({ name: c.name, key: c.key, set: c.type === 'COMPONENT_SET', props: iaCompProps(c).slice(0, 600), icon: Math.max(c.width, c.height) <= 32 });
+        if (status !== 'UNPUBLISHED') items.push({ name: c.name, key: c.key, set: c.type === 'COMPONENT_SET', props: iaCompProps(c).slice(0, 600), icon: iaTiny((c.type === 'COMPONENT_SET' && c.defaultVariant) || c) });
       }));
     }
     if (!items.length) throw new Error(`Los componentes de este archivo no están publicados, y Figma no deja usarlos en otros. Publícalos en Figma (Assets → icono del libro → Publish) y repite.`);
@@ -1515,8 +1557,12 @@ Object.assign(IA_ORDERS, {
 });
 
 let iaPending = []; // copias sin decidir
+let iaBusy = 0; // órdenes en marcha: un duelo tiene varias a la vez
+let iaSkipBefore = false;
 async function iaOrder(msg) {
   const datos = msg.datos || {};
+  // Sin las capas ocultas de las instancias: no le sirven al modelo y en una librería grande son miles.
+  if (!iaBusy++) { iaSkipBefore = figma.skipInvisibleInstanceChildren; figma.skipInvisibleInstanceChildren = true; }
   const has = (o) => Object.prototype.hasOwnProperty.call(o, msg.orden);
   try {
     if (has(IA_ORDERS)) return { data: await IA_ORDERS[msg.orden](datos) };
@@ -1529,6 +1575,7 @@ async function iaOrder(msg) {
   } finally {
     const copies = await Promise.all([...iaProps.values()].filter((x) => !x.directo).flatMap((x) => x.roots).map((r) => figma.getNodeByIdAsync(r.copyId)));
     iaPending = copies.filter(Boolean);
+    if (!--iaBusy) figma.skipInvisibleInstanceChildren = iaSkipBefore;
   }
 }
 

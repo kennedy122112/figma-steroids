@@ -7,6 +7,15 @@ Cambios de cada versión de figma-steroids. Formato basado en
 Casi todas las correcciones salen de pruebas reales contra Figma Desktop con Claude Code y
 OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 
+## [0.27.1] - 2026-12-28
+
+### Corregido
+- **«Pedir a la IA» se quedaba en «Preparando…» en archivos grandes** con una librería. Buscar los
+  componentes ahora tiene un tope de tiempo, no recorre las capas ocultas y el pedido siguiente continúa
+  donde se quedó. En un archivo real con más de 20.000 instancias pasó de colgarse a menos de 2 segundos.
+- La IA ve primero los componentes que ya usa la pantalla, después los demás y al final los iconos. Las
+  piezas internas de la librería (las que empiezan por «.» o «_») ya no se ofrecen.
+
 ## [0.27.0] - 2026-12-28
 
 ### Añadido
@@ -448,6 +457,7 @@ OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 - Primera versión: 5 skills, 3 agentes, plugin de Claude Code, plantillas, guía de
   contribución y validador.
 
+[0.27.1]: https://github.com/kennedy122112/figma-steroids/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.24.0...v0.25.0

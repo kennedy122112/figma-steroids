@@ -690,6 +690,22 @@ describe('usa los componentes del usuario', () => {
     assert.doesNotMatch((await f.order('editar', crear)).texto, /a mano/);
   });
 
+  test('si la librería no contesta, el pedido sigue sin esperarla; y no se miran capas ocultas', async () => {
+    const f = login();
+    const visto = [];
+    const uso = remoto(f).children[0].createInstance();
+    f.original.appendChild(uso);
+    f.original.boundVariables = { fills: [{ type: 'VARIABLE_ALIAS', id: 'lenta' }] };
+    f.figma.skipInvisibleInstanceChildren = false;
+    f.figma.variables.getVariableByIdAsync = () => { visto.push(f.figma.skipInvisibleInstanceChildren); return new Promise(() => {}); };
+    const t = Date.now();
+    const r = await f.order('empezar');
+    assert.ok(Date.now() - t < 6000);
+    assert.match(r.archivo, /DS\/Button/);
+    assert.deepEqual(visto, [true]);
+    assert.equal(f.figma.skipInvisibleInstanceChildren, false); // el chat conectado sigue viéndolo todo
+  });
+
   test('variables de librería que el diseño ya usa', async () => {
     const f = login();
     f.shared.set('vx', { id: 'vx', name: 'marca/fondo', resolvedType: 'COLOR', valuesByMode: { a: { r: 1, g: 0, b: 0 } } });
