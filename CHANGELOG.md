@@ -7,6 +7,29 @@ Cambios de cada versión de figma-steroids. Formato basado en
 Casi todas las correcciones salen de pruebas reales contra Figma Desktop con Claude Code y
 OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 
+## [0.27.0] - 2026-12-28
+
+### Añadido
+- **«Pedir a la IA» con varias pantallas**: selecciona hasta 5 y el cambio se hace en todas, cada una en
+  su copia. Se aplican juntas y un solo Ctrl+Z las devuelve.
+- **Tus librerías de componentes**, en los ajustes de «Pedir a la IA»: abre una vez el archivo de tu
+  librería, guárdala, y la IA podrá usar sus componentes en cualquier otro archivo.
+- **Google Gemini directamente**, con tu clave de Google AI Studio y sin pasar por OpenRouter.
+
+### Seguridad
+- **La clave guardada va cifrada** (AES-256-GCM) con una contraseña que pones tú y que no se guarda. Ni
+  la contraseña ni la clave salen de la ventana del plugin, así que un asistente conectado solo puede
+  ver los datos cifrados. Si tenías una guardada sin cifrar, el plugin te pide la contraseña y la
+  convierte, o la borra si quitas «Recordar en este equipo».
+
+### Corregido
+- **La IA del plugin no usaba tus componentes.** Solo miraba la página actual y las llamadas
+  «Componentes» o parecido. Ahora encuentra los de cualquier página y los de librerías que ya uses en el
+  archivo, los prefiere a dibujar, y si dibuja a mano uno que ya tienes, el plugin se lo dice. También
+  usa las variables y los estilos de librería que el diseño ya tenga.
+- La ventana pequeña del plugin quedaba cortada al seleccionar varios elementos.
+- Cada comando del chat dejaba un temporizador de 25 segundos sin cancelar.
+
 ## [0.26.0] - 2026-12-24
 
 ### Añadido
@@ -425,6 +448,7 @@ OpenCode: cuando una skill falla o le cuesta algo, se corrige la skill.
 - Primera versión: 5 skills, 3 agentes, plugin de Claude Code, plantillas, guía de
   contribución y validador.
 
+[0.27.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/kennedy122112/figma-steroids/compare/v0.23.0...v0.24.0

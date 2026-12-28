@@ -43,11 +43,12 @@ async function executeCode(code, scope, timeoutMs = 25000) {
   // El sandbox de Figma bloquea `new Function`; eval corre donde `figma` ya es global.
   // Con una propuesta en marcha, `figma` es el de chatFigma(): lleva los cambios a la copia.
   const execPromise = scope ? eval(`(async (figma) => { ${trimmed} })`)(scope) : eval(`(async () => { ${trimmed} })()`);
-  const timeoutPromise = new Promise((_, reject) =>
-    setTimeout(() => reject(new Error(`Execution timeout (${timeoutMs / 1000}s)`)), timeoutMs)
-  );
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Execution timeout (${timeoutMs / 1000}s)`)), timeoutMs);
+  });
 
-  return Promise.race([execPromise, timeoutPromise]);
+  return Promise.race([execPromise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
 // ---- Cambios en el documento hechos por cada comando ----
@@ -204,7 +205,8 @@ const IA_WEIGHTS = {
   semibold: ['Semi Bold', 'SemiBold', 'Semibold', 'DemiBold', 'Demi Bold'],
   bold: ['Bold'],
 };
-const iaProps = new Map(); // id -> { copyId, originalId, nuevo, directo, map, byId, seq, log, lib, copyPrint, originalPrint }
+const IA_MAX_ROOTS = 5; // pantallas a la vez: cada una suma al gasto y a la espera
+const iaProps = new Map(); // id -> { roots: [{ ref, copyId, originalId, copyPrint, originalPrint }], nuevo, directo, map, byId, seq, log, lib }
 let iaPropSeq = 0;
 
 const iaRound = (n) => Math.round(n * 10) / 10;
@@ -263,6 +265,7 @@ function iaLine(node, lib) {
     add('texto', JSON.stringify(node.characters.length > 300 ? node.characters.slice(0, 300) + '…' : node.characters));
   }
   if (node.type === 'INSTANCE') {
+    if (lib && lib.mains.has(node.id)) add('componente', JSON.stringify(lib.mains.get(node.id)));
     const props = Object.entries(node.componentProperties || {}).map(([k, v]) => `${k.split('#')[0]}: ${v.value}`);
     if (props.length) add('propiedades', `{${props.join('; ')}}`);
   }
@@ -270,11 +273,11 @@ function iaLine(node, lib) {
 }
 
 // Árbol en texto, una línea por nodo. Con refs, da una referencia a cada nodo que aparece.
-function iaTree(root, lib, refs) {
+function iaTree(root, lib, refs, max = IA_MAX_LINES) {
   const lines = [];
   let skipped = 0;
   const walk = (node, depth, parentRef, index) => {
-    if (lines.length >= IA_MAX_LINES) { skipped++; return; }
+    if (lines.length >= max) { skipped++; return; }
     const ref = refs ? refs(node, parentRef, index) : '';
     lines.push('  '.repeat(depth) + (ref ? ref + ' ' : '') + iaLine(node, lib));
     if (!iaIsIcon(node)) iaKids(node).forEach((c, i) => walk(c, depth + 1, ref, i));
@@ -295,47 +298,180 @@ const iaRefs = (prop) => (node, parentRef, index) => {
 };
 
 // ---- Lo que el archivo ofrece: variables, estilos de texto y componentes ----
-async function iaLibrary(root) {
-  const lib = { colors: new Map(), numbers: new Map(), names: new Map(), styles: new Map(), components: new Map(), text: [] };
+// Los componentes salen de tres sitios: los creados en cualquier página del archivo, los de librerías que
+// ya se usan en él, y las librerías que el usuario guardó (IA_ORDERS.aprender). Figma no deja que un
+// plugin pregunte qué componentes tiene una librería, así que no hay otra forma de conocerlos.
+const IA_KIT_PAGE = /compon|kit|sistema|design|librer|library/i;
+const IA_PRIVATE = /^[._]/; // Figma no publica los que empiezan así: son piezas internas
+const IA_LIST = 60; // componentes con todas sus propiedades en el primer mensaje
+const iaPlain = (t) => String(t).replace(/([a-z0-9])([A-Z])/g, '$1 $2').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const iaAsset = (c) => (c.parent && c.parent.type === 'COMPONENT_SET' ? c.parent : c);
+const iaVariant = (c) => c.type === 'COMPONENT' && c.parent && c.parent.type === 'COMPONENT_SET';
+
+function iaCompProps(c) {
+  let defs = {};
+  try { defs = c.componentPropertyDefinitions || {}; } catch (e) { /* variantes en conflicto: Figma no las da */ }
+  return Object.entries(defs).map(([k, d]) => (d.type === 'VARIANT' ? `${k}: ${d.variantOptions.join('|')}`
+    : `${k.split('#')[0]}: ${d.type === 'BOOLEAN' ? 'true|false' : d.type === 'TEXT' ? 'texto' : 'nombre de un componente'}`)).join('; ');
+}
+
+// De qué componente es cada instancia: id de la instancia -> { asset, main }.
+async function iaMains(instances, end) {
+  const out = new Map();
+  for (let i = 0; i < instances.length && Date.now() < end; i += 50) {
+    await Promise.all(instances.slice(i, i + 50).map(async (n) => {
+      const main = await n.getMainComponentAsync().catch(() => null);
+      if (main) out.set(n.id, { asset: iaAsset(main), main });
+    }));
+  }
+  return out;
+}
+
+const iaKey = (c) => c.key || c.id;
+let iaCatalogCache = null; // un duelo lo pide tres veces seguidas
+async function iaCatalog() {
+  const here = figma.currentPage;
+  if (iaCatalogCache && iaCatalogCache.page === here.id && Date.now() - iaCatalogCache.at < 20000) return iaCatalogCache;
+  const end = Date.now() + 6000; // en archivos enormes se mira lo que dé tiempo, por orden de interés
+  const rank = (p) => (p.id === here.id ? 0 : IA_KIT_PAGE.test(p.name) ? 1 : 2);
+  const entries = new Map(); // clave -> { asset, main, key, set, uses, from }
+  const instances = [];
+  let missing = 0;
+  for (const page of [...figma.root.children].sort((a, b) => rank(a) - rank(b))) {
+    if (Date.now() > end) { missing++; continue; }
+    if (page.id !== here.id) await page.loadAsync();
+    for (const c of page.findAllWithCriteria({ types: ['COMPONENT', 'COMPONENT_SET'] })) {
+      if (!iaVariant(c)) entries.set(iaKey(c), { asset: c, key: c.key, set: c.type === 'COMPONENT_SET', uses: 0, from: 'archivo' });
+    }
+    instances.push(...page.findAllWithCriteria({ types: ['INSTANCE'] }));
+  }
+  // Las que están dentro de otra instancia van después: suelen repetir los mismos iconos.
+  instances.sort((a, b) => iaInInstance(a) - iaInInstance(b));
+  for (const { asset, main } of (await iaMains(instances.slice(0, 1500), end)).values()) {
+    const e = entries.get(iaKey(asset));
+    if (e) e.uses++;
+    else entries.set(iaKey(asset), { asset, main, key: asset.key, set: asset.type === 'COMPONENT_SET', uses: 1, from: 'librería' });
+  }
+  const saved = (await figma.clientStorage.getAsync('librerias')) || {};
+  for (const [name, kit] of Object.entries(saved)) {
+    for (const i of kit.items) if (!entries.has(i.key)) entries.set(i.key, { ...i, uses: 0, from: name });
+  }
+  iaCatalogCache = { page: here.id, at: Date.now(), entries, missing };
+  return iaCatalogCache;
+}
+
+// roots: lo que va a cambiar el modelo. skip: ids que no se ofrecen (un componente no cabe en sí mismo).
+async function iaLibrary(roots, skip = []) {
+  const lib = { colors: new Map(), numbers: new Map(), names: new Map(), styles: new Map(), components: new Map(), mains: new Map(), told: new Set(), missing: 0 };
+  const inside = (types) => roots.flatMap((r) => [...(types.includes(r.type) ? [r] : []), ...('findAllWithCriteria' in r ? r.findAllWithCriteria({ types }) : [])]);
+  const texts = inside(['TEXT']);
   const [vars, styles] = await Promise.all([figma.variables.getLocalVariablesAsync(), figma.getLocalTextStylesAsync()]);
+  // Variables y estilos de librería que el diseño ya usa: también valen para lo nuevo.
+  const local = new Set(vars.map((v) => v.id));
+  const used = new Set();
+  for (const n of roots.flatMap((r) => [r, ...('findAll' in r ? r.findAll(() => true) : [])])) {
+    for (const b of Object.values(n.boundVariables || {})) for (const a of Array.isArray(b) ? b : [b]) if (a && a.id && !local.has(a.id)) used.add(a.id);
+  }
+  const usedStyles = new Set(texts.map((t) => t.textStyleId).filter((id) => typeof id === 'string' && id && !styles.some((x) => x.id === id)));
+  vars.push(...(await Promise.all([...used].slice(0, 100).map((id) => figma.variables.getVariableByIdAsync(id).catch(() => null)))).filter(Boolean));
+  styles.push(...(await Promise.all([...usedStyles].slice(0, 30).map((id) => figma.getStyleByIdAsync(id).catch(() => null)))).filter(Boolean));
   for (const v of vars) {
     lib.names.set(v.id, v.name);
-    if (v.resolvedType === 'COLOR') lib.colors.set(v.name, v);
-    if (v.resolvedType === 'FLOAT') lib.numbers.set(v.name, v);
+    const map = { COLOR: lib.colors, FLOAT: lib.numbers }[v.resolvedType];
+    if (map && !map.has(v.name)) map.set(v.name, v);
   }
-  for (const s of styles) lib.styles.set(s.name, s);
-  // Con documentAccess dynamic-page las demás páginas no están cargadas: solo se abren las que parecen
-  // del sistema de diseño, para no tardar en archivos grandes.
-  const pages = figma.root.children.filter((p) => p.id === figma.currentPage.id || /compon|kit|sistema|design|librer|library/i.test(p.name)).slice(0, 4);
-  await Promise.all(pages.map((p) => (p.id === figma.currentPage.id ? null : p.loadAsync())));
-  for (const page of pages) {
-    for (const c of page.findAllWithCriteria({ types: ['COMPONENT', 'COMPONENT_SET'] })) {
-      if (c.type === 'COMPONENT' && c.parent && c.parent.type === 'COMPONENT_SET') continue;
-      if (c.id === root.id || lib.components.has(c.name) || lib.components.size >= 60) continue;
-      lib.components.set(c.name, c);
-    }
+  for (const x of styles) if (!lib.styles.has(x.name)) lib.styles.set(x.name, x);
+
+  const { entries, missing } = await iaCatalog();
+  lib.missing = missing;
+  const mains = await iaMains(inside(['INSTANCE']).slice(0, 600), Date.now() + 3000);
+  const mine = new Map(); // cuántas veces lo usa ya este diseño
+  for (const { asset } of mains.values()) mine.set(iaKey(asset), (mine.get(iaKey(asset)) || 0) + 1);
+  const list = [];
+  for (const [key, e] of entries) {
+    const { asset } = e;
+    if (asset && (asset.removed || skip.includes(asset.id))) continue;
+    const name = asset ? asset.name : e.name;
+    if (IA_PRIVATE.test(name) && !mine.has(key)) continue;
+    list.push({ ...e, id: key, name, icon: asset ? Math.max(asset.width, asset.height) <= 32 : e.icon, mine: mine.get(key) || 0 });
   }
-  const hasText = root.type === 'TEXT' ? [root] : 'findAllWithCriteria' in root ? root.findAllWithCriteria({ types: ['TEXT'] }) : [];
-  const first = hasText.find((t) => t.fontName !== figma.mixed);
+  // Primero lo que ya usa el diseño, luego lo más usado, y los iconos al final.
+  list.sort((a, b) => b.mine - a.mine || !!a.icon - !!b.icon || b.uses - a.uses);
+  const byKey = new Map();
+  for (const e of list) {
+    let name = e.name;
+    for (let i = 2; lib.components.has(name); i++) name = `${e.name} · ${i}`; // dos librerías pueden tener un «Button»
+    e.props = e.asset ? iaCompProps(e.asset) : e.props;
+    lib.components.set(name, e);
+    byKey.set(e.id, name);
+  }
+  for (const [id, { asset }] of mains) if (byKey.has(iaKey(asset))) lib.mains.set(id, byKey.get(iaKey(asset)));
+  const first = texts.find((t) => t.fontName !== figma.mixed);
   lib.family = first ? first.fontName.family : 'Inter';
   return lib;
 }
 
+const iaCompLine = ([name, e]) => `- ${name}${e.props ? ` {${e.props}}` : ''}`;
 function iaLibraryText(lib) {
   const out = [];
   const some = (map, n, f) => [...map.values()].slice(0, n).map(f).join(', ');
   const value = (v) => { const x = Object.values(v.valuesByMode)[0]; return x && x.r !== undefined ? ' ' + iaHex(x) : typeof x === 'number' ? ' ' + iaRound(x) : ''; };
   if (lib.colors.size) out.push('Variables de color: ' + some(lib.colors, 80, (v) => v.name + value(v)));
   if (lib.numbers.size) out.push('Variables de número: ' + some(lib.numbers, 40, (v) => v.name + value(v)));
-  if (lib.styles.size) out.push('Estilos de texto: ' + some(lib.styles, 30, (s) => `${s.name} (${s.fontName.style} ${s.fontSize})`));
-  if (lib.components.size) {
-    out.push('Componentes:\n' + [...lib.components.values()].map((c) => {
-      const props = Object.entries(c.componentPropertyDefinitions || {}).map(([k, d]) =>
-        d.type === 'VARIANT' ? `${k}: ${d.variantOptions.join('|')}` : `${k.split('#')[0]}: ${d.type === 'BOOLEAN' ? 'true|false' : d.type === 'TEXT' ? 'texto' : 'icono'}`);
-      return `- ${c.name}${props.length ? ` {${props.join('; ')}}` : ''}`;
-    }).join('\n'));
+  if (lib.styles.size) out.push('Estilos de texto: ' + some(lib.styles, 30, (x) => `${x.name} (${x.fontName.style} ${x.fontSize})`));
+  const comps = [...lib.components];
+  if (comps.length) {
+    out.push('Componentes (úsalos con la acción instancia):\n' + comps.slice(0, IA_LIST).map(iaCompLine).join('\n'));
+    const rest = comps.slice(IA_LIST);
+    if (rest.length) out.push(`Hay ${rest.length} componentes más (sus propiedades, con la herramienta componentes): ${rest.slice(0, 200).map(([n]) => n).join(', ')}${rest.length > 200 ? '…' : ''}`);
   }
   return out.join('\n') || 'El archivo no tiene variables, estilos ni componentes propios.';
+}
+
+const iaCompCount = (lib) => {
+  const all = [...lib.components.values()];
+  return { archivo: all.filter((e) => e.from === 'archivo').length, librerias: all.filter((e) => e.from !== 'archivo').length, sin_mirar: lib.missing };
+};
+
+function iaFindComps(lib, text) {
+  const words = iaPlain(text).split(' ').filter(Boolean).flatMap((w) => IA_KINDS.find((k) => k.includes(w)) || [w]);
+  return [...lib.components].filter(([n]) => { const plain = ` ${iaPlain(n)} `; return words.some((w) => (w.length > 3 ? plain.includes(w) : plain.includes(` ${w} `))); });
+}
+
+// El componente principal que hay que instanciar; los de una librería guardada se traen en ese momento.
+async function iaMain(lib, name) {
+  let e = lib.components.get(name);
+  if (!e) {
+    const same = [...lib.components].filter(([n]) => iaPlain(n) === iaPlain(name));
+    if (same.length !== 1) {
+      const near = (same.length ? same : iaFindComps(lib, name)).slice(0, 6).map(([n]) => `"${n}"`);
+      throw new Error(`el componente "${name}" no está en la lista${near.length ? `. Parecidos: ${near.join(', ')}` : ''}`);
+    }
+    [name, e] = same[0];
+  }
+  if (!e.asset || e.asset.removed) {
+    try { e.asset = await (e.set ? figma.importComponentSetByKeyAsync(e.key) : figma.importComponentByKeyAsync(e.key)); } catch (err) {
+      throw new Error(`Figma no dejó traer "${name}" de la librería "${e.from}" (¿sigue publicada y tienes acceso?). Usa otro componente o dibújalo.`);
+    }
+  }
+  return { name, main: e.asset.type === 'COMPONENT_SET' ? e.asset.defaultVariant || e.main : e.asset };
+}
+
+// Si el modelo dibuja a mano algo que ya existe como componente, se le dice para que lo cambie.
+const IA_KINDS = [
+  ['boton', 'button', 'btn', 'cta'], ['campo', 'input', 'textfield', 'field', 'entrada'], ['tarjeta', 'card'],
+  ['casilla', 'checkbox', 'check'], ['interruptor', 'switch', 'toggle'], ['radio'], ['selector', 'select', 'dropdown', 'combobox'],
+  ['navegacion', 'nav', 'navbar', 'navigation', 'tabbar', 'menu', 'sidebar'], ['encabezado', 'header', 'appbar', 'topbar', 'cabecera'],
+  ['insignia', 'badge', 'chip', 'tag', 'etiqueta'], ['avatar'], ['pestanas', 'tabs', 'tab'], ['alerta', 'alert', 'toast', 'banner', 'aviso'],
+];
+function iaHandmade(lib, op) {
+  if (op.accion !== 'crear' || !op.nombre || (op.tipo && op.tipo !== 'marco')) return '';
+  const kind = IA_KINDS.find((k) => iaPlain(op.nombre).split(' ').some((w) => k.includes(w)));
+  if (!kind) return '';
+  const hit = [...lib.components].filter(([n, e]) => !e.icon && iaPlain(n).split(' ').some((w) => kind.includes(w))).slice(0, 3);
+  if (!hit.length || lib.told.has(kind)) return '';
+  lib.told.add(kind); // una vez por tipo: quizá de verdad no le sirve
+  return `Dibujaste "${op.nombre}" a mano y el usuario ya tiene ${hit.map(([n, e]) => `"${n}"${e.props ? ` {${e.props}}` : ''}`).join(', ')}. Si sirve, sustitúyelo por una instancia (acción instancia en el mismo sitio y borrar lo dibujado).`;
 }
 
 // ---- Tipografías: cada una se pide una vez y todas juntas ----
@@ -438,14 +574,15 @@ const IA_FIELDS = {
     await iaTextFonts(n);
     n.textAlignHorizontal = { izquierda: 'LEFT', centro: 'CENTER', derecha: 'RIGHT' }[v] || 'LEFT';
   },
-  propiedades: async (n, v) => {
+  propiedades: async (n, v, lib) => {
     if (n.type !== 'INSTANCE') throw new Error('solo las instancias tienen propiedades');
     await iaTextFonts(n);
     const keys = Object.keys(n.componentProperties);
     const next = {};
-    for (const [k, value] of Object.entries(v)) {
+    for (let [k, value] of Object.entries(v)) {
       const key = keys.find((x) => x === k || x.split('#')[0] === k);
       if (!key) throw new Error(`no tiene la propiedad "${k}" (tiene: ${keys.map((x) => x.split('#')[0]).join(', ')})`);
+      if (n.componentProperties[key].type === 'INSTANCE_SWAP') value = (await iaMain(lib, value)).main.id;
       next[key] = n.componentProperties[key].type === 'BOOLEAN' ? value === true || value === 'true' : String(value);
     }
     n.setProperties(next);
@@ -484,6 +621,7 @@ const IA_FIELDS = {
   visible: (n, v) => { n.visible = v === true || v === 'true'; },
 };
 
+const iaIsRoot = (ctx, node) => ctx.roots.some((r) => (ctx.map.get(r.ref) || {}).id === node.id);
 function iaGet(ctx, ref) {
   const node = ctx.map.get(ref);
   if (!node) throw new Error(`no existe "${ref}"`);
@@ -493,6 +631,7 @@ function iaGet(ctx, ref) {
 
 function iaPlace(ctx, op, node, fallback) {
   const parent = op.padre ? iaGet(ctx, op.padre) : fallback;
+  if (!parent && ctx.roots.length > 1) throw new Error(`hay varias pantallas: di en cuál con padre (${ctx.roots.map((r) => r.ref).join(', ')})`);
   if (!parent || !('insertChild' in parent) || parent.type === 'INSTANCE' || iaInInstance(parent)) {
     throw new Error('ahí no se pueden meter nodos (¿es una instancia?)');
   }
@@ -503,9 +642,10 @@ function iaPlace(ctx, op, node, fallback) {
 
 async function iaCreate(ctx, op, lib) {
   if (op.accion === 'instancia') {
-    const c = lib.components.get(op.componente);
-    if (!c) throw new Error(`el componente "${op.componente}" no está en la lista`);
-    return (c.type === 'COMPONENT_SET' ? c.defaultVariant : c).createInstance();
+    const { name, main } = await iaMain(lib, op.componente);
+    const i = main.createInstance();
+    lib.mains.set(i.id, name);
+    return i;
   }
   if (op.tipo === 'texto') {
     const font = await iaWeight(lib.family, 'regular').catch(() => iaWeight('Inter', 'regular'));
@@ -539,7 +679,7 @@ async function iaApply(ctx, op, lib) {
       if (ctx.map.has(id)) throw new Error(`la referencia "${id}" ya está usada`);
       if (op.accion === 'duplicar') {
         const from = iaGet(ctx, op.ref);
-        if (from.id === ctx.rootId || iaInInstance(from)) throw new Error('eso no se puede duplicar');
+        if (iaIsRoot(ctx, from) || iaInInstance(from)) throw new Error('eso no se puede duplicar');
         const index = from.parent.children.indexOf(from) + 1;
         node = from.clone();
         const place = { padre: op.padre, posicion: op.posicion === undefined && !op.padre ? index : op.posicion };
@@ -547,7 +687,7 @@ async function iaApply(ctx, op, lib) {
         done.ref = op.ref;
       } else {
         node = await iaCreate(ctx, op, lib);
-        try { iaPlace(ctx, op, node, iaGet(ctx, 'n1')); } catch (e) { node.remove(); throw e; }
+        try { iaPlace(ctx, op, node, ctx.roots.length === 1 ? iaGet(ctx, 'n1') : null); } catch (e) { node.remove(); throw e; }
         if (op.accion === 'crear' && (op.tipo === 'marco' || !op.tipo) && op.direccion !== 'ninguna') {
           node.layoutMode = op.direccion === 'horizontal' ? 'HORIZONTAL' : 'VERTICAL';
           node.layoutSizingHorizontal = 'HUG';
@@ -563,7 +703,7 @@ async function iaApply(ctx, op, lib) {
       node = iaGet(ctx, op.ref);
       done.ref = op.ref;
       if (op.accion === 'mover' || op.accion === 'borrar') {
-        if (node.id === ctx.rootId) throw new Error('el elemento principal no se puede mover ni borrar');
+        if (iaIsRoot(ctx, node)) throw new Error('el elemento principal no se puede mover ni borrar');
         if (iaInInstance(node)) throw new Error('está dentro de una instancia: usa visible=false u otra variante');
         if (op.accion === 'borrar') node.remove();
         else {
@@ -582,7 +722,7 @@ async function iaApply(ctx, op, lib) {
   for (const k of Object.keys(IA_FIELDS)) {
     if (op[k] === undefined || op[k] === null) continue;
     try {
-      if ((k === 'x' || k === 'y') && node.id === ctx.rootId) throw new Error('el elemento principal no se mueve');
+      if ((k === 'x' || k === 'y') && iaIsRoot(ctx, node)) throw new Error('el elemento principal no se mueve');
       await IA_FIELDS[k](node, op[k], lib);
       done[k] = op[k];
       touched = true;
@@ -603,10 +743,29 @@ function iaFreeSpot(width, height, x, y, ignore, page = figma.currentPage) {
 }
 
 const IA_GONE = 'La propuesta ya no está en el archivo. Vuelve a pedirla.';
-async function iaCopy(prop) {
-  const copy = await figma.getNodeByIdAsync(prop.copyId);
-  if (!copy || copy.removed) { iaProps.delete(prop.id); throw new Error(IA_GONE); }
-  return copy;
+async function iaCopies(prop) {
+  const copies = await Promise.all(prop.roots.map((r) => figma.getNodeByIdAsync(r.copyId)));
+  if (copies.some((c) => !c || c.removed)) {
+    for (const c of copies) if (!prop.directo && c && !c.removed) c.remove(); // sin una de ellas ya no se puede aplicar
+    iaProps.delete(prop.id);
+    throw new Error(IA_GONE);
+  }
+  return copies;
+}
+const iaOriginals = (prop) => Promise.all(prop.roots.map((r) => (r.originalId ? figma.getNodeByIdAsync(r.originalId) : null)));
+const iaTrees = (prop, copies) => copies.map((c) => iaTree(c, prop.lib, iaRefs(prop), Math.floor(IA_MAX_LINES / copies.length))).join('\n');
+const iaScreens = (prop) => prop.roots.map((r) => ({ ref: r.ref, nombre: r.name }));
+
+// Lo seleccionado que se puede cambiar, en el orden en que se ve: de izquierda a derecha y de arriba abajo.
+function iaPicked(sel) {
+  const ids = new Set(sel.map((n) => n.id));
+  const inside = (n) => { for (let p = n.parent; p; p = p.parent) if (ids.has(p.id)) return true; return false; };
+  const list = sel.filter((n) => !inside(n));
+  if (list.length > IA_MAX_ROOTS) throw new Error(`Selecciona como máximo ${IA_MAX_ROOTS} elementos a la vez.`);
+  if (list.some(iaInInstance)) throw new Error('Está dentro de una instancia: selecciona la instancia completa.');
+  if (list.some((n) => !('clone' in n))) throw new Error('Ese elemento no se puede usar.');
+  const at = (n) => n.absoluteBoundingBox || n;
+  return list.sort((a, b) => (Math.abs(at(a).y - at(b).y) > 200 ? at(a).y - at(b).y : at(a).x - at(b).x));
 }
 
 function iaNewScreen(name) {
@@ -636,33 +795,68 @@ function iaCloneBeside(original, name) {
 
 // Órdenes que crean o no necesitan una propuesta.
 const IA_ORDERS = {
-  // Prepara lo que va a cambiar el modelo: una copia de lo seleccionado, el propio original (directo)
-  // o una pantalla nueva si no hay nada seleccionado. etiqueta: el modelo, en un duelo.
-  async empezar({ id, directo, etiqueta }) {
-    const sel = id ? [await figma.getNodeByIdAsync(id)].filter(Boolean) : figma.currentPage.selection;
-    if (sel.length > 1) throw new Error('Selecciona un solo elemento (o el marco que los contiene).');
-    const original = sel[0];
-    if (original && iaInInstance(original)) throw new Error('Está dentro de una instancia: selecciona la instancia completa.');
-    if (original && !('clone' in original)) throw new Error('Ese elemento no se puede usar.');
+  // Prepara lo que va a cambiar el modelo: una copia de cada elemento seleccionado, los propios originales
+  // (directo) o una pantalla nueva si no hay nada seleccionado. etiqueta: el modelo, en un duelo.
+  async empezar({ ids, directo, etiqueta }) {
+    const originals = iaPicked(ids ? (await Promise.all(ids.map((id) => figma.getNodeByIdAsync(id)))).filter(Boolean) : [...figma.currentPage.selection]);
+    const nuevo = !originals.length;
     figma.commitUndo();
-    const copy = !original ? iaNewScreen(directo ? 'Pantalla nueva' : 'Propuesta' + (etiqueta ? ' · ' + etiqueta : ''))
-      : directo ? original : iaCloneBeside(original, `${original.name} · ${etiqueta || 'propuesta'}`);
-    const prop = { id: ++iaPropSeq, copyId: copy.id, originalId: original ? original.id : null, nuevo: !original, directo: !!directo, map: new Map(), byId: new Map(), seq: 0, log: [], rootId: copy.id };
+    const copies = nuevo ? [iaNewScreen(directo ? 'Pantalla nueva' : 'Propuesta' + (etiqueta ? ' · ' + etiqueta : ''))]
+      : directo ? originals : originals.map((o) => iaCloneBeside(o, `${o.name} · ${etiqueta || 'propuesta'}`));
+    const prop = { id: ++iaPropSeq, nuevo, directo: !!directo, map: new Map(), byId: new Map(), seq: 0, log: [] };
+    prop.roots = copies.map((c, i) => ({ copyId: c.id, originalId: nuevo ? null : originals[i].id, name: (originals[i] || c).name }));
     iaProps.set(prop.id, prop);
     try {
-      prop.lib = await iaLibrary(original || copy);
-      const tree = iaTree(copy, prop.lib, iaRefs(prop));
-      prop.copyPrint = iaTree(copy, prop.lib);
-      prop.originalPrint = original ? iaTree(original, prop.lib) : null;
-      if (directo && !original) figma.currentPage.selection = [copy];
-      const copies = await Promise.all([...iaProps.values()].map((x) => figma.getNodeByIdAsync(x.copyId)));
-      if (!directo || !original) figma.viewport.scrollAndZoomIntoView([original, ...copies].filter((n) => n && !n.removed));
-      return { p: prop.id, copia: copy.id, original: prop.originalId, nuevo: !original, arbol: tree, archivo: iaLibraryText(prop.lib) };
+      prop.lib = await iaLibrary(copies, [...originals, ...copies].map((n) => n.id));
+      const tree = iaTrees(prop, copies);
+      prop.roots.forEach((r, i) => {
+        r.ref = prop.byId.get(r.copyId);
+        r.copyPrint = iaTree(copies[i], prop.lib);
+        r.originalPrint = nuevo ? null : iaTree(originals[i], prop.lib);
+      });
+      if (directo && nuevo) figma.currentPage.selection = copies;
+      const all = await Promise.all([...iaProps.values()].flatMap((x) => x.roots).map((r) => figma.getNodeByIdAsync(r.copyId)));
+      if (!directo || nuevo) figma.viewport.scrollAndZoomIntoView([...originals, ...all].filter((n) => n && !n.removed));
+      return { p: prop.id, copias: copies.map((c) => c.id), nuevo, pantallas: iaScreens(prop), arbol: tree, archivo: iaLibraryText(prop.lib), componentes: iaCompCount(prop.lib) };
     } catch (e) {
-      if (copy !== original) copy.remove();
+      if (!directo || nuevo) for (const c of copies) c.remove();
       iaProps.delete(prop.id);
       throw e;
     }
+  },
+
+  // Guarda los componentes publicados de este archivo, para usarlos después desde cualquier otro.
+  async aprender() {
+    const found = [];
+    for (const page of figma.root.children) {
+      if (page.id !== figma.currentPage.id) await page.loadAsync();
+      found.push(...page.findAllWithCriteria({ types: ['COMPONENT', 'COMPONENT_SET'] }).filter((c) => !iaVariant(c) && !IA_PRIVATE.test(c.name)));
+    }
+    if (!found.length) throw new Error('Este archivo no tiene componentes. Abre el archivo de tu librería y pulsa el botón ahí.');
+    const items = [];
+    for (let i = 0; i < found.length; i += 50) {
+      await Promise.all(found.slice(i, i + 50).map(async (c) => {
+        const status = await c.getPublishStatusAsync().catch(() => 'UNPUBLISHED');
+        if (status !== 'UNPUBLISHED') items.push({ name: c.name, key: c.key, set: c.type === 'COMPONENT_SET', props: iaCompProps(c).slice(0, 600), icon: Math.max(c.width, c.height) <= 32 });
+      }));
+    }
+    if (!items.length) throw new Error(`Los componentes de este archivo no están publicados, y Figma no deja usarlos en otros. Publícalos en Figma (Assets → icono del libro → Publish) y repite.`);
+    const all = (await figma.clientStorage.getAsync('librerias')) || {};
+    all[figma.root.name] = { items };
+    await figma.clientStorage.setAsync('librerias', all);
+    iaCatalogCache = null;
+    return { nombre: figma.root.name, guardados: items.length, sin_publicar: found.length - items.length };
+  },
+  async librerias() {
+    const all = (await figma.clientStorage.getAsync('librerias')) || {};
+    return { lista: Object.entries(all).map(([nombre, k]) => ({ nombre, n: k.items.length })) };
+  },
+  async olvidar_libreria({ nombre }) {
+    const all = (await figma.clientStorage.getAsync('librerias')) || {};
+    delete all[nombre];
+    await figma.clientStorage.setAsync('librerias', all);
+    iaCatalogCache = null;
+    return {};
   },
 
   // La clave solo llega aquí si el usuario marcó "Recordar en este equipo".
@@ -670,8 +864,8 @@ const IA_ORDERS = {
   async guardar_ajustes({ ajustes }) { await figma.clientStorage.setAsync('ia', ajustes); return {}; },
 };
 
-async function iaReviewShort(id) {
-  const { findings } = await iaReview([id]);
+async function iaReviewShort(ids) {
+  const { findings } = await iaReview([].concat(ids));
   const line = (f) => `${f.type}: ${f.problem}`;
   const high = findings.filter((f) => f.level === 'alta');
   const low = findings.filter((f) => f.level !== 'alta');
@@ -681,24 +875,32 @@ async function iaReviewShort(id) {
 // Órdenes sobre una propuesta abierta (datos.p).
 const IA_PROP_ORDERS = {
   async contexto(datos, prop) {
-    const copy = await iaCopy(prop);
-    return { nuevo: prop.nuevo, arbol: iaTree(copy, prop.lib, iaRefs(prop)), archivo: iaLibraryText(prop.lib) };
+    const copies = await iaCopies(prop);
+    return { nuevo: prop.nuevo, pantallas: iaScreens(prop), arbol: iaTrees(prop, copies), archivo: iaLibraryText(prop.lib) };
   },
 
   async leer({ ref }, prop) {
-    await iaCopy(prop);
+    const copies = await iaCopies(prop);
+    if (!ref && copies.length > 1) return { texto: iaTrees(prop, copies) };
     const node = iaGet(prop, ref || 'n1');
     const refs = iaRefs(prop);
     return { texto: iaTree(node, prop.lib, (n, parentRef, i) => (n.id === node.id ? ref || 'n1' : refs(n, parentRef, i))) };
   },
 
+  async componentes({ buscar }, prop) {
+    const hit = buscar ? iaFindComps(prop.lib, buscar) : [...prop.lib.components];
+    if (!hit.length) return { texto: prop.lib.components.size ? 'Ninguno coincide. Prueba con otra palabra, también en inglés.' : 'El archivo no tiene componentes.' };
+    return { texto: hit.slice(0, 40).map(iaCompLine).join('\n') + (hit.length > 40 ? `\n… y ${hit.length - 40} más: busca algo más concreto.` : '') };
+  },
+
   async editar({ cambios }, prop) {
     if (paused) throw new Error(PAUSED_ERROR);
-    const copy = await iaCopy(prop);
+    const copies = await iaCopies(prop);
     if (!Array.isArray(cambios) || !cambios.length) throw new Error('"cambios" debe ser una lista con al menos una acción.');
     const run = startRun('ia');
     const fails = [];
     const made = [];
+    const hints = [];
     let ok = 0;
     for (let i = 0; i < cambios.length; i++) {
       const op = cambios[i] || {};
@@ -707,50 +909,55 @@ const IA_PROP_ORDERS = {
         ok++;
         prop.log.push(done);
         if (done.id && !op.id) made.push(`#${i + 1} es ${done.id}`);
+        const hint = iaHandmade(prop.lib, op);
+        if (hint) hints.push(hint);
       }
       if (bad.length) fails.push(`#${i + 1} (${op.accion} ${op.ref || op.id || ''}): ${bad.join('; ')}`);
     }
     run.end = Date.now();
-    prop.copyPrint = iaTree(copy, prop.lib);
-    return { hechos: ok, texto: [`${ok} de ${cambios.length} acciones hechas.`, made.join(', '), fails.length ? 'Fallos:\n' + fails.join('\n') : ''].filter(Boolean).join('\n') };
+    prop.roots.forEach((r, i) => { r.copyPrint = iaTree(copies[i], prop.lib); });
+    return { hechos: ok, texto: [`${ok} de ${cambios.length} acciones hechas.`, made.join(', '), fails.length ? 'Fallos:\n' + fails.join('\n') : '', ...hints].filter(Boolean).join('\n') };
   },
 
-  async ver(datos, prop) {
-    const copy = await iaCopy(prop);
+  async ver({ ref }, prop) {
+    const copies = await iaCopies(prop);
+    if (!ref && copies.length > 1) return { texto: `Hay ${copies.length} pantallas: usa ver con ref ${prop.roots.map((r) => `${r.ref} ("${r.name}")`).join(', ')}.` };
+    const copy = ref ? iaGet(prop, ref) : copies[0];
     const wide = copy.width >= copy.height;
     const bytes = await copy.exportAsync({ format: 'PNG', constraint: { type: wide ? 'WIDTH' : 'HEIGHT', value: Math.min(1024, Math.max(1, Math.round((wide ? copy.width : copy.height) * 2))) } });
     return { imagen: figma.base64Encode(bytes) };
   },
 
   // La misma revisión de los scripts (contraste, zona táctil, textos cortados…), sin modelo.
-  async revisar(datos, prop) { return iaReviewShort((await iaCopy(prop)).id); },
+  async revisar(datos, prop) { await iaCopies(prop); return iaReviewShort(prop.roots.map((r) => r.copyId)); },
 
   async aplicar({ seguro }, prop) {
-    const copy = await iaCopy(prop);
-    const original = prop.nuevo ? null : await figma.getNodeByIdAsync(prop.originalId);
-    const gone = !prop.nuevo && (!original || original.removed);
-    if (gone && !seguro) return { confirmar: 'El original ya no existe. Si aplicas, la propuesta se queda como pantalla nueva.' };
+    const copies = await iaCopies(prop);
+    const originals = await iaOriginals(prop);
+    const gone = !prop.nuevo && originals.some((o) => !o || o.removed);
+    const many = copies.length > 1;
+    if (gone && !seguro) return { confirmar: many ? 'Alguno de los originales ya no existe. Si aplicas, las propuestas se quedan como pantallas nuevas.' : 'El original ya no existe. Si aplicas, la propuesta se queda como pantalla nueva.' };
     if (prop.nuevo || gone) {
-      if (/^Propuesta( · |$)/.test(copy.name)) copy.name = 'Pantalla nueva';
-      figma.currentPage.selection = [copy];
+      for (const c of copies) if (/^Propuesta( · |$)/.test(c.name)) c.name = 'Pantalla nueva';
+      figma.currentPage.selection = copies;
       iaProps.delete(prop.id);
       figma.commitUndo();
-      return { mensaje: 'La pantalla nueva se queda en el lienzo.' };
+      return { mensaje: many ? 'Las pantallas nuevas se quedan en el lienzo.' : 'La pantalla nueva se queda en el lienzo.' };
     }
     if (!seguro) {
       const why = [];
-      if (iaTree(copy, prop.lib) !== prop.copyPrint) why.push('Retocaste la copia a mano y esos retoques no pasan al original.');
-      if (iaTree(original, prop.lib) !== prop.originalPrint) why.push('El original cambió después de pedir la propuesta.');
+      if (prop.roots.some((r, i) => iaTree(copies[i], prop.lib) !== r.copyPrint)) why.push('Retocaste la copia a mano y esos retoques no pasan al original.');
+      if (prop.roots.some((r, i) => iaTree(originals[i], prop.lib) !== r.originalPrint)) why.push('El original cambió después de pedir la propuesta.');
       if (why.length) return { confirmar: why.join(' ') };
     }
     // La copia se quita en un paso aparte: así un solo Ctrl+Z después de aplicar deshace los cambios
     // del original sin devolver la copia.
-    await iaTextFonts(original);
+    await Promise.all(originals.map(iaTextFonts));
     const run = startRun('ia');
     figma.commitUndo();
-    copy.remove();
+    for (const c of copies) c.remove();
     figma.commitUndo();
-    const ctx = { map: new Map([['n1', original]]), seq: 0, rootId: original.id };
+    const ctx = { map: new Map(prop.roots.map((r, i) => [r.ref, originals[i]])), seq: 0, roots: prop.roots };
     const fails = [];
     for (const op of prop.log) {
       if (op.accion === '_ref') {
@@ -767,18 +974,18 @@ const IA_PROP_ORDERS = {
       // Sin commitUndo, el primer triggerUndo se llevaría también el paso anterior. Se deshacen los
       // cambios a medias (si los hubo) y el borrado de la copia, y nada más.
       figma.commitUndo();
-      for (let i = 0; i < 2 && !(await figma.getNodeByIdAsync(prop.copyId)); i++) figma.triggerUndo();
+      for (let i = 0; i < 2 && !(await figma.getNodeByIdAsync(prop.roots[0].copyId)); i++) figma.triggerUndo();
       throw new Error(`No se pudo aplicar entero y el original quedó como estaba. Motivo: ${fails[0]}`);
     }
-    figma.currentPage.selection = [original]; // antes de cerrar el paso, o Ctrl+Z solo desharía esto
+    figma.currentPage.selection = originals; // antes de cerrar el paso, o Ctrl+Z solo desharía esto
     figma.commitUndo();
     iaProps.delete(prop.id);
-    return { mensaje: 'Aplicado al original. Con Ctrl+Z (Cmd+Z en Mac) se deshace.' };
+    return { mensaje: (many ? `Aplicado a los ${copies.length} originales.` : 'Aplicado al original.') + ' Con Ctrl+Z (Cmd+Z en Mac) se deshace.' };
   },
 
   async descartar(datos, prop) {
-    const copy = await figma.getNodeByIdAsync(prop.copyId);
-    if (!prop.directo && copy && !copy.removed) copy.remove();
+    const copies = await Promise.all(prop.roots.map((r) => figma.getNodeByIdAsync(r.copyId)));
+    if (!prop.directo) for (const c of copies) if (c && !c.removed) c.remove();
     iaProps.delete(prop.id);
     return { mensaje: 'Propuesta descartada. El original no cambió.' };
   },
@@ -1320,7 +1527,7 @@ async function iaOrder(msg) {
   } catch (e) {
     return { error: e.message };
   } finally {
-    const copies = await Promise.all([...iaProps.values()].filter((x) => !x.directo).map((x) => figma.getNodeByIdAsync(x.copyId)));
+    const copies = await Promise.all([...iaProps.values()].filter((x) => !x.directo).flatMap((x) => x.roots).map((r) => figma.getNodeByIdAsync(r.copyId)));
     iaPending = copies.filter(Boolean);
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "figma-steroids",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "private": true,
   "description": "Skills y agentes para diseñar en Figma Desktop con figma-cli (modo plugin, sin MCP): de la idea a wireframes, design system, auditoría, responsive y de Figma a código, para Claude Code, Codex, OpenCode, Cursor, Antigravity y el estándar Agent Skills.",
   "type": "module",

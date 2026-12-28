@@ -10,6 +10,7 @@ export function fakeFigma() {
   const handlers = {};
   const messages = [];
   const undone = [];
+  const shared = new Map();
 
   class Node {
     constructor(type, props = {}) {
@@ -51,7 +52,10 @@ export function fakeFigma() {
     getRangeAllFontNames() { return [this.fontName]; }
     setBoundVariable(p, v) { this.boundVars[p] = v.id; this[p] = Object.values(v.valuesByMode)[0]; }
     async setTextStyleIdAsync(id) { this.textStyleId = id; }
-    createInstance() { const i = new Node('INSTANCE', { name: this.name, componentProperties: structuredClone(this.instanceProps || {}) }); page.appendChild(i); for (const k of this.children) i.appendChild(k.clone()); return i; }
+    createInstance() { const i = new Node('INSTANCE', { name: this.name, mainId: this.id, componentProperties: structuredClone(this.instanceProps || {}) }); page.appendChild(i); for (const k of this.children) i.appendChild(k.clone()); return i; }
+    async getMainComponentAsync() { return nodes.get(this.mainId) || null; }
+    async getPublishStatusAsync() { return this.published ? 'CURRENT' : 'UNPUBLISHED'; }
+    async loadAsync() { this.loaded = true; }
     setProperties(p) { for (const [k, v] of Object.entries(p)) this.componentProperties[k].value = v; }
     async exportAsync() { return new Uint8Array([1, 2, 3]); }
     getPluginData(k) { return this.data[k] || ''; }
@@ -75,11 +79,15 @@ export function fakeFigma() {
     clientStorage: { getAsync: async (k) => stored[k], setAsync: async (k, v) => { stored[k] = v; }, deleteAsync: async (k) => { delete stored[k]; } },
     variables: {
       getLocalVariablesAsync: async () => variables,
+      getVariableByIdAsync: async (id) => shared.get(id) || null,
       getLocalVariableCollectionsAsync: async () => [],
       setBoundVariableForPaint: (p, f, v) => ({ ...p, color: Object.values(v.valuesByMode)[0], boundVariables: { color: { id: v.id } } }),
     },
     getLocalTextStylesAsync: async () => [{ id: 's1', name: 'Titulo', fontName: { family: 'Inter', style: 'Bold' }, fontSize: 24 }],
     loadFontAsync: async (f) => { figma.fonts.push(`${f.family} ${f.style}`); if (f.style === 'SemiBold') throw new Error('no'); },
+    // Lo publicado por una librería: clave -> componente que se trae al archivo.
+    importComponentByKeyAsync: async (k) => { if (!shared.has(k)) throw new Error('not found'); return shared.get(k); },
+    importComponentSetByKeyAsync: async (k) => { if (!shared.has(k)) throw new Error('not found'); return shared.get(k); },
     getNodeByIdAsync: async (id) => nodes.get(id) || null,
     createFrame: make('FRAME'), createText: make('TEXT'), createRectangle: make('RECTANGLE'), createEllipse: make('ELLIPSE'),
     createNodeFromSvg: () => { const f = make('FRAME')(); f.resize(24, 24); f.add(new Node('VECTOR')); return f; },
@@ -107,5 +115,5 @@ export function fakeFigma() {
     return structuredClone(r.result);
   };
   const copies = () => structuredClone(messages.filter((m) => m.type === 'chat-copias').at(-1)?.lista || []);
-  return { chat, copies, figma, page, Node, order, undone, stored, messages, close: () => handlers.close() };
+  return { shared, chat, copies, figma, page, Node, order, undone, stored, messages, close: () => handlers.close() };
 }

@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createDecipheriv, scryptSync } from 'node:crypto';
 import { BLOCK, PLUGIN, pluginReview } from '../scripts/plugin-review.mjs';
 import { fakeFigma } from './helpers/fake-figma.mjs';
 
@@ -145,7 +146,7 @@ describe('propuestas sobre una copia', () => {
   test('con la copia apagada cambia el propio elemento, y cerrar o descartar no lo borra', async () => {
     const f = login();
     const r = await f.order('empezar', { directo: true });
-    assert.equal(r.copia, f.original.id);
+    assert.deepEqual(r.copias, [f.original.id]);
     assert.equal(f.page.children.length, 2);
     await f.order('editar', { cambios: [{ accion: 'cambiar', ref: 'n2', texto: 'Directo' }] });
     await f.order('terminar');
@@ -158,8 +159,8 @@ describe('propuestas sobre una copia', () => {
 
   test('duelo: una copia por modelo, sin mezclarse; elegir una quita las demás', async () => {
     const f = login();
-    const a = await f.order('empezar', { id: f.original.id, etiqueta: 'Modelo A' });
-    const b = await f.order('empezar', { id: f.original.id, etiqueta: 'Modelo B' });
+    const a = await f.order('empezar', { ids: [f.original.id], etiqueta: 'Modelo A' });
+    const b = await f.order('empezar', { ids: [f.original.id], etiqueta: 'Modelo B' });
     const [copyA, copyB] = f.page.children.slice(-2);
     assert.deepEqual([copyA.name, copyB.name], ['Login · Modelo A', 'Login · Modelo B']);
     assert.ok(copyB.x >= copyA.x + copyA.width);
@@ -198,7 +199,8 @@ describe('propuestas sobre una copia', () => {
 
 // ---- La conversación ----
 const html = readFileSync(new URL('../figma-plugin/ui.html', import.meta.url), 'utf8');
-const core = /<script id="ia-core">([^]*?)<\/script>/.exec(html)[1];
+const script = (id) => new RegExp(`<script id="${id}">([^]*?)</script>`).exec(html)[1];
+const core = script('ia-core');
 function load(replies) {
   const sent = [];
   const fetch = async (url, init) => {
@@ -207,8 +209,9 @@ function load(replies) {
     const status = typeof r.status === 'number' ? r.status : 200;
     return { ok: status === 200, status, text: async () => JSON.stringify(r.json || r) };
   };
-  const ctx = vm.createContext({ fetch, setTimeout, clearTimeout, DOMException, AbortController, console });
-  vm.runInContext(core + '\n;globalThis.out = { iaRun, IA_PROVIDERS, IA_TOOLS };', ctx);
+  const ctx = vm.createContext({ fetch, setTimeout, clearTimeout, DOMException, AbortController, console, crypto, TextEncoder, TextDecoder, Uint8Array, btoa, atob });
+  vm.runInContext(script('noble') + ';globalThis.noble = noble;', ctx);
+  vm.runInContext(core + '\n;globalThis.out = { iaRun, IA_PROVIDERS, IA_TOOLS, iaSeal, iaVaultKey, iaOpenVault };', ctx);
   return { ...ctx.out, sent };
 }
 const edit = { cambios: [{ accion: 'cambiar', ref: 'n2', texto: 'Hola' }] };
@@ -231,6 +234,12 @@ const FORMATS = {
     end: { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Hecho.' } }], usage: { prompt_tokens: 10000, completion_tokens: 100, cost: 0.006 } },
     refusal: { choices: [{ finish_reason: 'content_filter', message: { role: 'assistant', content: '' } }] },
     cost: 2 * 0.004 + 0.006,
+  },
+  google: {
+    call: (id, name, args) => ({ status: 'requires_action', steps: [{ type: 'thought', signature: 'abc' }, { type: 'function_call', id, name, arguments: args }], usage: { total_input_tokens: 1000, total_output_tokens: 60, total_thought_tokens: 40 } }),
+    end: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Hecho.' }] }], usage: { total_input_tokens: 10000, total_cached_tokens: 10000, total_output_tokens: 100 } },
+    refusal: { status: 400, json: { error: { code: 'safety', message: 'Request blocked' } } },
+    cost: 2 * (0.004 + 0.002) + 0.002 + 0.002,
   },
 };
 
@@ -312,7 +321,7 @@ describe('conversación con el modelo', () => {
     const api = load(Array.from({ length: 25 }, () => FORMATS.claude.call('a', 'leer', {})));
     const out = await api.iaRun({ provider: 'claude', key: 'k', model: { ...model, image: false }, messages: [], figma: async () => ({ texto: 'n1' }) });
     assert.equal(api.sent.length, 20);
-    assert.deepEqual(api.sent[0].body.tools.map((t) => t.name), ['editar', 'leer']);
+    assert.deepEqual(api.sent[0].body.tools.map((t) => t.name), ['editar', 'leer', 'componentes']);
     assert.match(out.text, /muchos pasos/);
   });
 
@@ -328,6 +337,44 @@ describe('conversación con el modelo', () => {
     const openai = await load([{ data: [{ id: 'gpt-6', created: 2 }, { id: 'gpt-6-realtime', created: 3 }, { id: 'whisper-1', created: 1 }] }, list]).IA_PROVIDERS.openai.models('k');
     assert.equal(openai.length, 1);
     assert.equal(openai[0].price[1], 4);
+  });
+
+  test('google: solo modelos que diseñan, los nuevos primero, y sus errores con forma de lista', async () => {
+    const names = ['gemini-3.8-flash', 'gemini-helium', 'gemini-4-carbon', 'gemini-2.5-pro', 'gemini-4-live-translate', 'gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-flash-latest', 'gemma-4-31b-it'];
+    const api = load([{ models: names.map((n) => ({ name: 'models/' + n, displayName: n })) }, { data: [{ id: 'google/gemini-helium', pricing: { prompt: '0.0000015', completion: '0.0000075' } }] }]);
+    const list = await api.IA_PROVIDERS.google.models('CLAVE');
+    assert.deepEqual(Array.from(list, (m) => m.id), ['gemini-helium', 'gemini-4-carbon', 'gemini-3.8-flash']);
+    assert.equal(list[0].price[1], 7.5);
+    assert.ok(!api.sent[0].url.includes('CLAVE') && !JSON.stringify(api.sent[1]).includes('CLAVE')); // a la lista de precios no va la clave
+    const bad = load([{ status: 400, json: [{ error: { code: 400, message: 'API key not valid. Please pass a valid API key.' } }] }]);
+    await assert.rejects(bad.IA_PROVIDERS.google.models('x'), /no acepta esta clave/);
+  });
+
+  test('google: no guarda la conversación y las respuestas llevan el nombre de la acción', async () => {
+    const api = load([FORMATS.google.call('a', 'ver', {}), FORMATS.google.end]);
+    await api.iaRun({ provider: 'google', key: 'k', model, messages: [], figma: async () => ({ imagen: 'PNG64' }) });
+    assert.equal(api.sent[0].body.store, false);
+    assert.equal(api.sent[0].headers['x-goog-api-key'], 'k');
+    assert.deepEqual(structuredClone(api.sent[1].body.input.at(-1)), { type: 'function_result', name: 'ver', call_id: 'a', result: [{ type: 'image', mime_type: 'image/png', data: 'PNG64' }] });
+  });
+});
+
+describe('la clave guardada', () => {
+  test('va cifrada: solo se abre con la contraseña, y otra herramienta lo confirma', async () => {
+    const api = load([]);
+    const k = await api.iaVaultKey('mi contraseña');
+    const vault = api.iaSeal({ claude: 'sk-secreta' }, k);
+    assert.ok(!JSON.stringify(vault).includes('secreta'));
+    assert.deepEqual(structuredClone((await api.iaOpenVault(vault, 'mi contraseña')).keys), { claude: 'sk-secreta' });
+    await assert.rejects(api.iaOpenVault(vault, 'otra contraseña'), /no es la contraseña/);
+    const tampered = { ...vault, data: 'A' + vault.data.slice(1) === vault.data ? 'B' + vault.data.slice(1) : 'A' + vault.data.slice(1) };
+    await assert.rejects(api.iaOpenVault(tampered, 'mi contraseña'), /no es la contraseña/);
+    assert.notEqual(api.iaSeal({ claude: 'sk-secreta' }, k).iv, vault.iv); // nunca se repite
+    // Lo mismo, con el cifrado de Node en lugar del que lleva el plugin.
+    const b = (x) => Buffer.from(x, 'base64');
+    const key = scryptSync('mi contraseña', b(vault.salt), 32, { N: 2 ** 17, r: 8, p: 1, maxmem: 2 ** 28 });
+    const d = createDecipheriv('aes-256-gcm', key, b(vault.iv)).setAuthTag(b(vault.data).subarray(-16));
+    assert.equal(Buffer.concat([d.update(b(vault.data).subarray(0, -16)), d.final()]).toString(), '{"claude":"sk-secreta"}');
   });
 });
 
@@ -556,5 +603,165 @@ describe('el chat hace varias propuestas', () => {
     await assert.rejects(f.chat(`for (const n of ['a', 'b', 'c', 'd']) figma.createFrame().name = n; 1`), /máximo 3 pantallas[\s\S]*«d»/);
     assert.equal(f.copies().length, 3);
     assert.equal(f.page.children.length, 5);
+  });
+});
+
+describe('usa los componentes del usuario', () => {
+  // Un botón de una librería que no está en el archivo: solo se ve por sus instancias.
+  const remoto = (f, name = 'DS/Button') => {
+    const set = new f.Node('COMPONENT_SET', { name, key: 'k-' + name, remote: true, componentPropertyDefinitions: { Type: { type: 'VARIANT', variantOptions: ['Primary', 'Ghost'] } } });
+    const main = new f.Node('COMPONENT', { name: 'Type=Primary', instanceProps: { Type: { type: 'VARIANT', value: 'Primary' } } });
+    set.add(main);
+    set.defaultVariant = main;
+    return set;
+  };
+
+  test('los de cualquier página del archivo, sin las piezas privadas', async () => {
+    const f = login();
+    const otra = new f.Node('PAGE', { name: 'Pantallas viejas' });
+    otra.add(new f.Node('COMPONENT', { name: 'Tarjeta' }), new f.Node('COMPONENT', { name: '_base' }), new f.Node('COMPONENT', { name: 'icon/reloj', width: 24, height: 24 }));
+    f.figma.root.children.push(otra);
+    const r = await f.order('empezar');
+    assert.equal(otra.loaded, true);
+    assert.match(r.archivo, /- Tarjeta/);
+    assert.doesNotMatch(r.archivo, /_base/);
+    assert.ok(r.archivo.indexOf('icon/reloj') > r.archivo.indexOf('Tarjeta')); // los iconos, al final
+    assert.deepEqual(r.componentes, { archivo: 3, librerias: 0, sin_mirar: 0 });
+  });
+
+  test('los de una librería que ya se usa: salen los primeros, se dice en el árbol y se pueden poner', async () => {
+    const f = login();
+    const set = remoto(f);
+    const uso = set.children[0].createInstance();
+    f.original.appendChild(uso);
+    const r = await f.order('empezar');
+    assert.match(r.archivo, /Componentes[^\n]*\n- DS\/Button {Type: Primary\|Ghost}/);
+    assert.match(r.arbol, /INSTANCIA .*componente="DS\/Button"/);
+    // El nombre vale sin acertar mayúsculas ni separadores.
+    const e = await f.order('editar', { cambios: [{ accion: 'instancia', componente: 'ds button', propiedades: { Type: 'Ghost' } }] });
+    assert.equal(e.hechos, 1, e.texto);
+    await f.order('aplicar', {});
+    const nuevo = f.original.children.at(-1);
+    assert.deepEqual([nuevo.type, nuevo.mainId, nuevo.componentProperties.Type.value], ['INSTANCE', set.children[0].id, 'Ghost']);
+  });
+
+  test('los de una librería guardada se traen al usarlos, y si no se puede se explica', async () => {
+    const lib = fakeFigma();
+    lib.figma.root.name = 'Mi librería';
+    lib.page.add(new lib.Node('COMPONENT', { name: 'Input', key: 'k-input', published: true }), new lib.Node('COMPONENT', { name: 'Roto', key: 'k-roto', published: true }), new lib.Node('COMPONENT', { name: 'Borrador', key: 'k-b' }));
+    assert.deepEqual(await lib.order('aprender'), { nombre: 'Mi librería', guardados: 2, sin_publicar: 1 });
+
+    const f = login();
+    f.stored.librerias = lib.stored.librerias;
+    const input = new f.Node('COMPONENT', { name: 'Input' });
+    f.shared.set('k-input', input);
+    const r = await f.order('empezar');
+    assert.deepEqual(r.componentes, { archivo: 1, librerias: 2, sin_mirar: 0 });
+    const e = await f.order('editar', { cambios: [{ accion: 'instancia', componente: 'Input' }, { accion: 'instancia', componente: 'Roto' }] });
+    assert.equal(e.hechos, 1);
+    assert.match(e.texto, /no dejó traer "Roto" de la librería "Mi librería"/);
+    assert.equal(f.page.children.at(-1).children.at(-1).mainId, input.id);
+    await f.order('olvidar_libreria', { nombre: 'Mi librería' });
+    assert.deepEqual((await f.order('librerias')).lista, []);
+  });
+
+  test('guardar un archivo sin publicar explica qué hacer', async () => {
+    const f = login();
+    await assert.rejects(f.order('aprender'), /no están publicados[\s\S]*Publish/);
+  });
+
+  test('dos con el mismo nombre se distinguen, y uno que no existe sugiere parecidos', async () => {
+    const f = login();
+    f.page.add(new f.Node('COMPONENT', { name: 'Button', key: 'a' }), new f.Node('COMPONENT', { name: 'Button', key: 'b' }));
+    const r = await f.order('empezar');
+    assert.match(r.archivo, /- Button\n- Button · 2/);
+    const { texto } = await f.order('editar', { cambios: [{ accion: 'instancia', componente: 'Botón primario' }] });
+    assert.match(texto, /no está en la lista\. Parecidos: "Button"/);
+    assert.match((await f.order('componentes', { buscar: 'botón' })).texto, /^- Button\n- Button · 2$/);
+    assert.match((await f.order('componentes', { buscar: 'calendario' })).texto, /Ninguno coincide/);
+  });
+
+  test('si dibuja a mano algo que ya existe, se le avisa una vez', async () => {
+    const f = login();
+    f.page.add(new f.Node('COMPONENT', { name: 'Btn/Principal', key: 'a' }));
+    await f.order('empezar');
+    const crear = { cambios: [{ accion: 'crear', nombre: 'Botón guardar' }, { accion: 'crear', nombre: 'Fila de botones' }] };
+    assert.match((await f.order('editar', crear)).texto, /Dibujaste "Botón guardar" a mano y el usuario ya tiene "Btn\/Principal"/);
+    assert.doesNotMatch((await f.order('editar', crear)).texto, /a mano/);
+  });
+
+  test('variables de librería que el diseño ya usa', async () => {
+    const f = login();
+    f.shared.set('vx', { id: 'vx', name: 'marca/fondo', resolvedType: 'COLOR', valuesByMode: { a: { r: 1, g: 0, b: 0 } } });
+    f.original.boundVariables = { fills: [{ type: 'VARIABLE_ALIAS', id: 'vx' }] };
+    assert.match((await f.order('empezar')).archivo, /marca\/fondo #FF0000/);
+  });
+});
+
+describe('varias pantallas a la vez', () => {
+  const dos = (n = 2) => {
+    const f = login();
+    const more = [];
+    for (let i = 1; i < n; i++) {
+      const p = new f.Node('FRAME', { name: 'P' + i, layoutMode: 'VERTICAL', width: 390, height: 844, x: 10 + 500 * i, y: 20 }).add(new f.Node('TEXT', { name: 'T', characters: 'P' + i }));
+      f.page.add(p);
+      more.push(p);
+    }
+    f.page.selection = [...more, f.original]; // el orden de selección no importa: va de izquierda a derecha
+    return { ...f, more, otra: more[0] };
+  };
+
+  test('una copia de cada una, con referencias distintas; aplicar cambia todos los originales en un paso', async () => {
+    const f = dos();
+    const r = await f.order('empezar');
+    assert.deepEqual(r.pantallas, [{ ref: 'n1', nombre: 'Login' }, { ref: 'n5', nombre: 'P1' }]);
+    assert.match(r.arbol, /^n1 MARCO "Login · propuesta"[^]*\nn5 MARCO "P1 · propuesta"[^]*n6 TEXTO/);
+    assert.equal(r.copias.length, 2);
+    const e = await f.order('editar', { cambios: [
+      { accion: 'instancia', componente: 'Chip', padre: 'n1' },
+      { accion: 'instancia', componente: 'Chip', padre: 'n5' },
+      { accion: 'cambiar', ref: 'n6', texto: 'Cambiado' },
+      { accion: 'crear', nombre: 'Suelto' },
+      { accion: 'borrar', ref: 'n5' },
+    ] });
+    assert.equal(e.hechos, 3);
+    assert.match(e.texto, /varias pantallas: di en cuál con padre \(n1, n5\)/);
+    assert.match(e.texto, /principal no se puede/);
+    assert.deepEqual([f.original.children.length, f.otra.children.length, f.otra.children[0].characters], [2, 1, 'P1']);
+    assert.match((await f.order('aplicar', {})).mensaje, /Aplicado a los 2 originales/);
+    assert.deepEqual([f.original.children.at(-1).name, f.otra.children.at(-1).name, f.otra.children[0].characters], ['Chip', 'Chip', 'Cambiado']);
+    assert.deepEqual(f.page.children.map((n) => n.name), ['Login', 'Chip', 'P1']);
+    assert.deepEqual(Array.from(f.page.selection, (n) => n.name), ['Login', 'P1']);
+    assert.deepEqual(f.undone, ['commit', 'commit', 'commit', 'commit']);
+  });
+
+  test('ver pide la pantalla, y revisar mira todas', async () => {
+    const f = dos();
+    await f.order('empezar');
+    assert.match((await f.order('ver')).texto, /usa ver con ref n1 \("Login"\), n5/);
+    assert.ok((await f.order('ver', { ref: 'n5' })).imagen);
+    await f.order('editar', { cambios: [{ accion: 'cambiar', ref: 'n2', tamano_texto: 9 }, { accion: 'cambiar', ref: 'n6', tamano_texto: 8 }] });
+    assert.match((await f.order('revisar')).avisos.join(), /9 px|8 px/);
+  });
+
+  test('descartar o cerrar quita todas las copias; directo no crea ninguna', async () => {
+    for (const how of ['descartar', 'cerrar']) {
+      const f = dos(3);
+      await f.order('empezar');
+      assert.equal(f.page.children.length, 7);
+      if (how === 'cerrar') f.close(); else await f.order('descartar');
+      assert.deepEqual(f.page.children.map((n) => n.name), ['Login', 'Chip', 'P1', 'P2']);
+    }
+    const f = dos();
+    assert.deepEqual((await f.order('empezar', { directo: true })).copias, [f.original.id, f.otra.id]);
+    await f.order('editar', { cambios: [{ accion: 'cambiar', ref: 'n6', texto: 'Directo' }] });
+    assert.equal(f.otra.children[0].characters, 'Directo');
+  });
+
+  test('como máximo cinco, y lo que está dentro de otro seleccionado no cuenta', async () => {
+    await assert.rejects(dos(6).order('empezar'), /como máximo 5/);
+    const f = dos();
+    f.page.selection = [f.titulo, f.original];
+    assert.equal((await f.order('empezar')).copias.length, 1);
   });
 });
